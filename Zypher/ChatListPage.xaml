@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<local:HostedView xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             xmlns:local="clr-namespace:Zypher"
+             x:Class="Zypher.ChatListPage"
+             BackgroundColor="#0A1020">
+
+    <Grid RowDefinitions="Auto,Auto,Auto,*">
+        <Grid.Background>
+            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                <GradientStop Color="#0D1735" Offset="0.0" />
+                <GradientStop Color="#0A1020" Offset="0.5" />
+                <GradientStop Color="#0F1C40" Offset="1.0" />
+            </LinearGradientBrush>
+        </Grid.Background>
+
+
+        <!-- Header -->
+        <Grid Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12" Padding="16,14" BackgroundColor="#121B30">
+            <Border Grid.Column="0" WidthRequest="44" HeightRequest="44" StrokeThickness="0"
+                    StrokeShape="RoundRectangle 22" BackgroundColor="#4A78F0">
+                <Border.GestureRecognizers>
+                    <TapGestureRecognizer Tapped="OnProfileClicked" />
+                </Border.GestureRecognizers>
+                <Grid>
+                    <Label x:Name="MyInitialLabel" Text="Z" TextColor="White" FontSize="18" FontAttributes="Bold"
+                           HorizontalOptions="Center" VerticalOptions="Center" />
+                    <Image x:Name="MyPhoto" Aspect="AspectFill" IsVisible="False" />
+                </Grid>
+            </Border>
+            <VerticalStackLayout Grid.Column="1" Spacing="2" VerticalOptions="Center">
+                <VerticalStackLayout.GestureRecognizers>
+                    <TapGestureRecognizer Tapped="OnProfileClicked" />
+                </VerticalStackLayout.GestureRecognizers>
+                <Label x:Name="MyNameLabel" Text="" TextColor="White" FontSize="17" FontAttributes="Bold" LineBreakMode="TailTruncation" />
+                <Label x:Name="UserLabel" Text="" TextColor="#9AA8C7" FontSize="12" />
+            </VerticalStackLayout>
+            <HorizontalStackLayout Grid.Column="2" Spacing="8" VerticalOptions="Center">
+                <Button Text="LOG OUT" FontSize="11" TextColor="#6C9BFF"
+                        BackgroundColor="Transparent" BorderColor="#2A3A5E" BorderWidth="1"
+                        CornerRadius="12" HeightRequest="36" Padding="10,0" Clicked="OnLogoutClicked" />
+            </HorizontalStackLayout>
+        </Grid>
+
+        <!-- Action buttons -->
+        <Grid Grid.Row="1" ColumnDefinitions="*,*" ColumnSpacing="10" Padding="16,14,16,6">
+            <Button Grid.Column="0" x:Name="NewChatButton" Text="+ NEW CHAT" FontAttributes="Bold"
+                    TextColor="#0A1020" BackgroundColor="#6C9BFF" CornerRadius="12" HeightRequest="46"
+                    Clicked="OnNewChatClicked" />
+            <Button Grid.Column="1" x:Name="NewGroupButton" Text="+ NEW GROUP" FontAttributes="Bold"
+                    TextColor="#6C9BFF" BackgroundColor="Transparent" BorderColor="#2A3A5E" BorderWidth="1"
+                    CornerRadius="12" HeightRequest="46" Clicked="OnNewGroupClicked" />
+        </Grid>
+
+        <!-- New chat / new group panel (hidden until a button is pressed) -->
+        <Border Grid.Row="2" x:Name="NewPanel" IsVisible="False" Margin="16,8,16,4"
+                BackgroundColor="#121B30" Stroke="#2A3A5E" StrokeThickness="1"
+                StrokeShape="RoundRectangle 16" Padding="16">
+            <VerticalStackLayout Spacing="0">
+
+                <!-- Direct message -->
+                <VerticalStackLayout x:Name="DmPanel" Spacing="0">
+                    <Label Text="USERNAME" TextColor="#9AA8C7" FontSize="11" CharacterSpacing="1.5" Margin="4,0,0,6" />
+                    <Border Stroke="#2A3A5E" StrokeThickness="1" StrokeShape="RoundRectangle 12"
+                            BackgroundColor="#0A1020" Padding="14,2" Margin="0,0,0,12">
+                        <Entry x:Name="DmEntry" Placeholder="Who do you want to message?"
+                               PlaceholderColor="#6B7A9C" TextColor="White"
+                               BackgroundColor="Transparent" HeightRequest="46"
+                               Completed="OnStartDmClicked" />
+                    </Border>
+                    <Button x:Name="StartDmButton" Text="START CHAT" FontAttributes="Bold" CharacterSpacing="1"
+                            TextColor="#0A1020" BackgroundColor="#6C9BFF" CornerRadius="12" HeightRequest="48"
+                            Clicked="OnStartDmClicked" />
+                </VerticalStackLayout>
+
+                <!-- Group -->
+                <VerticalStackLayout x:Name="GroupPanel" Spacing="0" IsVisible="False">
+                    <Label Text="GROUP NAME" TextColor="#9AA8C7" FontSize="11" CharacterSpacing="1.5" Margin="4,0,0,6" />
+                    <Border Stroke="#2A3A5E" StrokeThickness="1" StrokeShape="RoundRectangle 12"
+                            BackgroundColor="#0A1020" Padding="14,2" Margin="0,0,0,12">
+                        <Entry x:Name="GroupNameEntry" Placeholder="e.g. Study crew"
+                               PlaceholderColor="#6B7A9C" TextColor="White" MaxLength="30"
+                               BackgroundColor="Transparent" HeightRequest="46" />
+                    </Border>
+                    <Label Text="MEMBERS" TextColor="#9AA8C7" FontSize="11" CharacterSpacing="1.5" Margin="4,0,0,6" />
+                    <Border Stroke="#2A3A5E" StrokeThickness="1" StrokeShape="RoundRectangle 12"
+                            BackgroundColor="#0A1020" Padding="14,2" Margin="0,0,0,12">
+                        <Entry x:Name="GroupMembersEntry" Placeholder="usernames separated by commas"
+                               PlaceholderColor="#6B7A9C" TextColor="White"
+                               BackgroundColor="Transparent" HeightRequest="46"
+                               Completed="OnCreateGroupClicked" />
+                    </Border>
+                    <Button x:Name="CreateGroupButton" Text="CREATE GROUP" FontAttributes="Bold" CharacterSpacing="1"
+                            TextColor="#0A1020" BackgroundColor="#6C9BFF" CornerRadius="12" HeightRequest="48"
+                            Clicked="OnCreateGroupClicked" />
+                </VerticalStackLayout>
+
+                <Label x:Name="PanelErrorLabel" Text="" TextColor="#FF6B6B" FontSize="13"
+                       IsVisible="False" Margin="4,10,0,0" />
+            </VerticalStackLayout>
+        </Border>
+
+        <!-- Chat list -->
+        <Grid Grid.Row="3">
+            <GraphicsView x:Name="PatternView" InputTransparent="True" />
+            <CollectionView x:Name="ChatsView" SelectionMode="None" BackgroundColor="Transparent">
+                <CollectionView.ItemTemplate>
+                    <DataTemplate>
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="14" Padding="16,12" BackgroundColor="{Binding RowColor}"
+                              BindingContextChanged="OnRowContextChanged">
+                            <Grid.GestureRecognizers>
+                                <TapGestureRecognizer Tapped="OnRowTapped" />
+                            </Grid.GestureRecognizers>
+                            <Border Grid.Column="0" WidthRequest="48" HeightRequest="48" StrokeThickness="0"
+                                    StrokeShape="RoundRectangle 24" BackgroundColor="{Binding AvatarColor}">
+                                <Label Text="{Binding Initial}" TextColor="White" FontSize="17" FontAttributes="Bold"
+                                       HorizontalOptions="Center" VerticalOptions="Center" />
+                            </Border>
+                            <VerticalStackLayout Grid.Column="1" Spacing="3" VerticalOptions="Center">
+                                <Label Text="{Binding Title}" TextColor="White" FontSize="15" FontAttributes="Bold"
+                                       LineBreakMode="TailTruncation" />
+                                <Label Text="{Binding Preview}" TextColor="#9AA8C7" FontSize="13"
+                                       LineBreakMode="TailTruncation" MaxLines="1" />
+                            </VerticalStackLayout>
+                        </Grid>
+                    </DataTemplate>
+                </CollectionView.ItemTemplate>
+            </CollectionView>
+
+            <Label x:Name="EmptyLabel" IsVisible="False" HorizontalOptions="Center" VerticalOptions="Center"
+                   HorizontalTextAlignment="Center" TextColor="#6B7A9C" FontSize="14" Padding="40"
+                   Text="No chats yet.&#10;Press NEW CHAT to message someone by username,&#10;or NEW GROUP to start a group." />
+        </Grid>
+    </Grid>
+</local:HostedView>
