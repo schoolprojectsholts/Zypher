@@ -32,7 +32,7 @@ namespace Zypher
             }
 
             VerifyButton.IsEnabled = false;
-            VerifyButton.Text = "CHECKING...";
+            VerifyButton.Text = "Checking…";
             try
             {
                 string reply = await UserSession.Connection.RequestAsync($"VERIFY|{_username}|{code}");
@@ -55,7 +55,7 @@ namespace Zypher
             finally
             {
                 VerifyButton.IsEnabled = true;
-                VerifyButton.Text = "VERIFY";
+                VerifyButton.Text = "Verify";
             }
         }
 

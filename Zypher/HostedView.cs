@@ -27,5 +27,9 @@ namespace Zypher
 
         protected Task<string> DisplayActionSheet(string title, string cancel, string destruction, params string[] buttons) =>
             AppNav.Page.DisplayActionSheet(title, cancel, destruction, buttons);
+
+        protected Task<string> DisplayPromptAsync(string title, string message, string accept = "OK", string cancel = "Cancel",
+            string placeholder = null, int maxLength = -1) =>
+            AppNav.Page.DisplayPromptAsync(title, message, accept, cancel, placeholder, maxLength);
     }
 }

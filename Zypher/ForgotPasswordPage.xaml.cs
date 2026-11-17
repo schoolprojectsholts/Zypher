@@ -28,7 +28,7 @@ namespace Zypher
             }
 
             SendCodeButton.IsEnabled = false;
-            SendCodeButton.Text = "SENDING...";
+            SendCodeButton.Text = "Sending…";
             try
             {
                 string reply = await UserSession.Connection.RequestAsync($"FORGOT|{identifier}");
@@ -53,7 +53,7 @@ namespace Zypher
             finally
             {
                 SendCodeButton.IsEnabled = true;
-                SendCodeButton.Text = "SEND CODE";
+                SendCodeButton.Text = "Send code";
             }
         }
 
@@ -85,7 +85,7 @@ namespace Zypher
             string newHash = CryptoHelper.HashPassword(password);
 
             ResetButton.IsEnabled = false;
-            ResetButton.Text = "RESETTING...";
+            ResetButton.Text = "Resetting…";
             try
             {
                 string reply = await UserSession.Connection.RequestAsync($"RESET|{_identifier}|{code}|{newHash}");
@@ -108,7 +108,7 @@ namespace Zypher
             finally
             {
                 ResetButton.IsEnabled = true;
-                ResetButton.Text = "RESET PASSWORD";
+                ResetButton.Text = "Reset password";
             }
         }
 

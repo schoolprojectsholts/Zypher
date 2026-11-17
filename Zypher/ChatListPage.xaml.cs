@@ -14,9 +14,6 @@ namespace Zypher
     // One row in the list of chats.
     public class ChatSummary : global::System.ComponentModel.INotifyPropertyChanged
     {
-        private static readonly string[] Palette =
-            { "#4A78F0", "#3B8FD6", "#5C6BE0", "#6C5CE7", "#3AA6B9", "#4F7DE0", "#7A63D8" };
-
         public event global::System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
 
         public int Id { get; set; }
@@ -38,10 +35,16 @@ namespace Zypher
         }
 
         // The open chat is highlighted in the list.
-        public Color RowColor => _selected ? Color.FromArgb("#1B2A4A") : Colors.Transparent;
+        public Color RowColor => _selected ? Theme.Field : Colors.Transparent;
 
         public string Initial => string.IsNullOrEmpty(Title) ? "?" : Title.Substring(0, 1).ToUpperInvariant();
-        public Color AvatarColor => Color.FromArgb(Palette[Id % Palette.Length]);
+        public Color AvatarColor => Theme.AvatarTint(Id);   // each chat keeps its own soft tint
+
+        public void RefreshColors()
+        {
+            PropertyChanged?.Invoke(this, new global::System.ComponentModel.PropertyChangedEventArgs(nameof(RowColor)));
+            PropertyChanged?.Invoke(this, new global::System.ComponentModel.PropertyChangedEventArgs(nameof(AvatarColor)));
+        }
     }
 
     public partial class ChatListPage : HostedView
@@ -54,7 +57,7 @@ namespace Zypher
 
         // The user tapped a chat in the list (the HomePage opens it on the right).
         public event Action<ChatSummary> ChatChosen;
-        // The user pressed LOG OUT.
+        // The user pressed "Log out".
         public event Action LogoutRequested;
         // A chat was deleted from the list (the HomePage closes it if it is open).
         public event Action<int> ChatDeleted;
@@ -66,6 +69,15 @@ namespace Zypher
             UserLabel.Text = "@" + UserSession.Username;
             MyNameLabel.Text = UserSession.Username;
             ChatsView.ItemsSource = _chats;
+
+            Loaded += (s, e) => { Theme.Changed += OnThemeChanged; OnThemeChanged(); };
+            Unloaded += (s, e) => Theme.Changed -= OnThemeChanged;
+        }
+
+        private void OnThemeChanged()
+        {
+            foreach (ChatSummary chat in _chats) chat.RefreshColors();
+            PatternView?.Invalidate();
         }
 
         // Called by the HomePage every time it is shown (first login, and when pages close on top of it).
@@ -158,14 +170,23 @@ namespace Zypher
         // (The HomePage passes every line from the server here, on the main thread.)
         public void HandleLine(string line)
         {
+            if (LocalNet.Offline) return;   // the list comes from the server; it is refreshed when the server is back
             if (line.StartsWith("MSG|") || line.StartsWith("IMG|") || line.StartsWith("GIF|") || line.StartsWith("NEW|") ||
                 line.StartsWith("DEL|") || line.StartsWith("GONE|") || line.StartsWith("KEYS|") ||
-                line.StartsWith("ONCE|"))
+                line.StartsWith("ONCE|") || line.StartsWith("POLL|"))
                 _ = LoadChatsAsync();
         }
 
+        // Called by the HomePage when the server is back after being offline.
+        public Task RefreshAsync() => LoadChatsAsync();
+
+        // The chat with this id from the list (null if it isn't there).
+        public ChatSummary Find(int chatId) => _chats.FirstOrDefault(c => c.Id == chatId);
+
         private void OnConnectionLost()
         {
+            // The HomePage shows a bar at the top while the server is offline (local network mode).
+            if (UserSession.SessionToken != null) return;
             MainThread.BeginInvokeOnMainThread(() =>
             {
                 EmptyLabel.Text = "Connection to the server was lost. Log out and log in again.";
@@ -226,6 +247,7 @@ namespace Zypher
             if (kind == "image") what = "Photo";
             else if (kind == "gif") what = "GIF";
             else if (kind == "once") what = "View-once photo";
+            else if (kind == "poll") what = "Poll";
             else if (content.Length == 0) what = "Message";
             else if (ChatCrypto.IsEncrypted(content))
             {
@@ -283,7 +305,7 @@ namespace Zypher
             {
                 bool sure = await DisplayAlert("Delete group",
                     "If you delete this group you will be removed from it. It is only deleted for you; the other members keep the group.",
-                    "DELETE", "Cancel");
+                    "Delete", "Cancel");
                 if (!sure) return;
             }
 

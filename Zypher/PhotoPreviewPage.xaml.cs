@@ -44,8 +44,8 @@ namespace Zypher
         {
             byte[] bytes = _current;
             PreviewImage.Source = ImageSource.FromStream(() => new MemoryStream(bytes));
-            BwButton.TextColor = _blackWhite ? Microsoft.Maui.Graphics.Color.FromArgb("#0A1020") : Microsoft.Maui.Graphics.Color.FromArgb("#6C9BFF");
-            BwButton.BackgroundColor = _blackWhite ? Microsoft.Maui.Graphics.Color.FromArgb("#6C9BFF") : Microsoft.Maui.Graphics.Colors.Transparent;
+            BwButton.TextColor = _blackWhite ? Theme.OnAccent : Theme.Accent;
+            BwButton.BackgroundColor = _blackWhite ? Theme.Accent : Microsoft.Maui.Graphics.Colors.Transparent;
         }
 
         // Builds the edited picture from the original every time, so the quality doesn't get worse with each click.

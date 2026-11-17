@@ -3,6 +3,8 @@ using System.IO;
 using System.Threading.Tasks;
 using Microsoft.Maui;
 using Microsoft.Maui.Controls;
+using Microsoft.Maui.Controls.Shapes;
+using Microsoft.Maui.Graphics;
 using Microsoft.Maui.Storage;
 
 namespace Zypher
@@ -32,6 +34,11 @@ namespace Zypher
                 ViewNameLabel.IsVisible = true;
                 PhotoButtons.IsVisible = false;
                 SaveButton.IsVisible = false;
+                ThemeSection.IsVisible = false;
+            }
+            else
+            {
+                BuildThemeCards();
             }
             WelcomeLabel.IsVisible = _firstTime;
             HeaderLabel.Text = _mine ? "My profile" : "Profile";
@@ -71,7 +78,7 @@ namespace Zypher
                     HeaderLabel.Text = display.Length > 0 ? display : _username;
                     ViewNameLabel.Text = display.Length > 0 ? display : _username;
                     ViewBioLabel.Text = bio.Length > 0 ? bio : "No bio yet";
-                    ViewBioLabel.TextColor = bio.Length > 0 ? Color.FromArgb("#FFFFFF") : Color.FromArgb("#6B7A9C");
+                    ViewBioLabel.TextColor = bio.Length > 0 ? Theme.Text : Theme.Faint;
                 }
 
                 if (avatar.Length > 0)
@@ -107,9 +114,94 @@ namespace Zypher
         private void ShowStatus(string message, bool error = true)
         {
             StatusLabel.Text = message;
-            StatusLabel.TextColor = error ? Color.FromArgb("#FF6B6B") : Color.FromArgb("#6C9BFF");
+            StatusLabel.TextColor = error ? Theme.Danger : Theme.Ok;
             StatusLabel.IsVisible = true;
         }
+
+        // ---------- theme picker ----------
+
+        // One card per theme: a tiny chat preview in that theme's colors, its name, and a check mark on the current one.
+        private void BuildThemeCards()
+        {
+            ThemeList.Children.Clear();
+            foreach (Theme.Option option in Theme.All)
+            {
+                string id = option.Id;
+                bool current = id == Theme.Current;
+
+                var preview = new VerticalStackLayout
+                {
+                    Spacing = 3,
+                    Padding = new Thickness(5),
+                    VerticalOptions = LayoutOptions.Center,
+                    Children =
+                    {
+                        PreviewBar(Theme.Preview(id, "Theirs"), 30, LayoutOptions.Start, Theme.Preview(id, "Line")),
+                        PreviewBar(Theme.Preview(id, "Mine"), 26, LayoutOptions.End, null),
+                        PreviewBar(Theme.Preview(id, "Accent"), 18, LayoutOptions.End, null)
+                    }
+                };
+                var mini = new Border
+                {
+                    WidthRequest = 58,
+                    HeightRequest = 42,
+                    BackgroundColor = Theme.Preview(id, "Bg"),
+                    Stroke = new SolidColorBrush(Theme.Preview(id, "Line")),
+                    StrokeThickness = 1,
+                    StrokeShape = new RoundRectangle { CornerRadius = new CornerRadius(8) },
+                    Content = preview
+                };
+
+                var texts = new VerticalStackLayout
+                {
+                    Spacing = 1,
+                    VerticalOptions = LayoutOptions.Center,
+                    Children =
+                    {
+                        new Label { Text = option.Name, TextColor = Theme.Text, FontSize = 15, FontAttributes = FontAttributes.Bold },
+                        new Label { Text = option.Description, TextColor = Theme.Muted, FontSize = 12 }
+                    }
+                };
+
+                var row = new Grid { ColumnSpacing = 12 };
+                row.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+                row.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+                row.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+                row.Add(mini, 0, 0);
+                row.Add(texts, 1, 0);
+                if (current)
+                    row.Add(new Label { Text = "\u2713", TextColor = Theme.Accent, FontSize = 18, FontAttributes = FontAttributes.Bold, VerticalOptions = LayoutOptions.Center }, 2, 0);
+
+                var card = new Border
+                {
+                    BackgroundColor = Theme.Surface,
+                    Stroke = new SolidColorBrush(current ? Theme.Accent : Theme.Line),
+                    StrokeThickness = current ? 2 : 1,
+                    StrokeShape = new RoundRectangle { CornerRadius = new CornerRadius(12) },
+                    Padding = new Thickness(10),
+                    Content = row
+                };
+                var tap = new TapGestureRecognizer();
+                tap.Tapped += (s, e) =>
+                {
+                    Theme.Apply(id);      // recolors every screen that uses DynamicResource
+                    BuildThemeCards();    // these cards were drawn by hand, so draw them again
+                };
+                card.GestureRecognizers.Add(tap);
+                ThemeList.Children.Add(card);
+            }
+        }
+
+        private static View PreviewBar(Color color, double width, LayoutOptions side, Color? outline) => new Border
+        {
+            WidthRequest = width,
+            HeightRequest = 7,
+            HorizontalOptions = side,
+            BackgroundColor = color,
+            Stroke = new SolidColorBrush(outline ?? color),
+            StrokeThickness = outline == null ? 0 : 1,
+            StrokeShape = new RoundRectangle { CornerRadius = new CornerRadius(4) }
+        };
 
         // ---------- photo ----------
 

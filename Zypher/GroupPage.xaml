@@ -2,25 +2,18 @@
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
              x:Class="Zypher.GroupPage"
-             BackgroundColor="#0A1020"
+             BackgroundColor="{DynamicResource Bg}"
              NavigationPage.HasNavigationBar="False">
 
     <Grid RowDefinitions="Auto,*">
-        <Grid.Background>
-            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                <GradientStop Color="#0D1735" Offset="0.0" />
-                <GradientStop Color="#0A1020" Offset="0.5" />
-                <GradientStop Color="#0F1C40" Offset="1.0" />
-            </LinearGradientBrush>
-        </Grid.Background>
 
         <!-- Header -->
-        <Grid Grid.Row="0" ColumnDefinitions="Auto,*" ColumnSpacing="12" Padding="14,12" BackgroundColor="#121B30">
-            <Button Grid.Column="0" Text="&#8592;" FontSize="20" TextColor="#6C9BFF"
-                    BackgroundColor="Transparent" BorderColor="#2A3A5E" BorderWidth="1"
+        <Grid Grid.Row="0" ColumnDefinitions="Auto,*" ColumnSpacing="12" Padding="14,12" BackgroundColor="{DynamicResource Surface}">
+            <Button Grid.Column="0" Text="&#8592;" FontSize="20" TextColor="{DynamicResource Accent}"
+                    BackgroundColor="Transparent" BorderColor="{DynamicResource Line}" BorderWidth="1"
                     CornerRadius="12" WidthRequest="44" HeightRequest="44" Padding="0"
                     Clicked="OnBackClicked" />
-            <Label Grid.Column="1" Text="Group info" TextColor="White" FontSize="17"
+            <Label Grid.Column="1" Text="Group info" TextColor="{DynamicResource Text}" FontSize="17"
                    FontAttributes="Bold" VerticalOptions="Center" />
         </Grid>
 
@@ -29,48 +22,47 @@
 
                 <!-- Group picture -->
                 <Border WidthRequest="116" HeightRequest="116" HorizontalOptions="Center"
-                        StrokeShape="RoundRectangle 58" Stroke="#4A78F0" StrokeThickness="2"
-                        BackgroundColor="#1B2A4A">
+                        StrokeShape="RoundRectangle 58" Stroke="{DynamicResource AccentBrush}" StrokeThickness="2"
+                        BackgroundColor="{DynamicResource Avatar}">
                     <Grid>
-                        <Label x:Name="InitialLabel" Text="?" TextColor="White" FontSize="44" FontAttributes="Bold"
+                        <Label x:Name="InitialLabel" Text="?" TextColor="{DynamicResource Text}" FontSize="44" FontAttributes="Bold"
                                HorizontalOptions="Center" VerticalOptions="Center" />
                         <Image x:Name="GroupImage" Aspect="AspectFill" IsVisible="False" />
                     </Grid>
                 </Border>
 
-                <Label x:Name="NameLabel" Text="" TextColor="White" FontSize="20" FontAttributes="Bold"
+                <Label x:Name="NameLabel" Text="" TextColor="{DynamicResource Text}" FontSize="20" FontAttributes="Bold"
                        HorizontalOptions="Center" Margin="0,12,0,0" />
-                <Label x:Name="CreatorLabel" Text="" TextColor="#9AA8C7" FontSize="13"
+                <Label x:Name="CreatorLabel" Text="" TextColor="{DynamicResource Muted}" FontSize="13"
                        HorizontalOptions="Center" Margin="0,2,0,0" />
 
                 <HorizontalStackLayout HorizontalOptions="Center" Spacing="10" Margin="0,14,0,22">
-                    <Button x:Name="ChangePhotoButton" Text="CHANGE PHOTO" FontSize="12" FontAttributes="Bold"
-                            TextColor="#6C9BFF" BackgroundColor="Transparent" BorderColor="#2A3A5E" BorderWidth="1"
+                    <Button x:Name="ChangePhotoButton" Text="Change photo" FontSize="12" FontAttributes="Bold"
+                            TextColor="{DynamicResource Accent}" BackgroundColor="Transparent" BorderColor="{DynamicResource Line}" BorderWidth="1"
                             CornerRadius="12" HeightRequest="40" Padding="16,0" Clicked="OnChangePhotoClicked" />
-                    <Button x:Name="RemovePhotoButton" Text="REMOVE" FontSize="12" FontAttributes="Bold"
-                            TextColor="#9AA8C7" BackgroundColor="Transparent" BorderColor="#2A3A5E" BorderWidth="1"
+                    <Button x:Name="RemovePhotoButton" Text="Remove" FontSize="12" FontAttributes="Bold"
+                            TextColor="{DynamicResource Muted}" BackgroundColor="Transparent" BorderColor="{DynamicResource Line}" BorderWidth="1"
                             CornerRadius="12" HeightRequest="40" Padding="16,0" Clicked="OnRemovePhotoClicked" />
                 </HorizontalStackLayout>
 
                 <!-- About -->
-                <Label Text="ABOUT THIS GROUP" TextColor="#9AA8C7" FontSize="11" CharacterSpacing="1.5" Margin="4,0,0,6" />
-                <Border Stroke="#2A3A5E" StrokeThickness="1" StrokeShape="RoundRectangle 12"
-                        BackgroundColor="#121B30" Padding="14,6" Margin="0,0,0,8">
+                <Label Text="About this group" TextColor="{DynamicResource Muted}" FontSize="13" Margin="4,0,0,6" />
+                <Border Stroke="{DynamicResource LineBrush}" StrokeThickness="1" StrokeShape="RoundRectangle 12"
+                        BackgroundColor="{DynamicResource Surface}" Padding="14,6" Margin="0,0,0,8">
                     <Editor x:Name="BioEditor" Placeholder="Write a short description (up to 150 characters)"
-                            PlaceholderColor="#6B7A9C" TextColor="White" MaxLength="150"
+                            PlaceholderColor="{DynamicResource Faint}" TextColor="{DynamicResource Text}" MaxLength="150"
                             BackgroundColor="Transparent" HeightRequest="100" />
                 </Border>
 
-                <Label x:Name="StatusLabel" Text="" TextColor="#FF6B6B" FontSize="13"
+                <Label x:Name="StatusLabel" Text="" TextColor="{DynamicResource Danger}" FontSize="13"
                        IsVisible="False" Margin="4,4,0,0" />
 
-                <Button x:Name="SaveButton" Text="SAVE" FontAttributes="Bold" CharacterSpacing="1"
-                        TextColor="#0A1020" BackgroundColor="#6C9BFF" CornerRadius="12" HeightRequest="52"
+                <Button x:Name="SaveButton" Text="Save" FontAttributes="Bold"
+                        TextColor="{DynamicResource OnAccent}" BackgroundColor="{DynamicResource Accent}" CornerRadius="12" HeightRequest="52"
                         Margin="0,16,0,24" Clicked="OnSaveClicked" />
 
                 <!-- Members -->
-                <Label x:Name="MembersTitle" Text="MEMBERS" TextColor="#9AA8C7" FontSize="11"
-                       CharacterSpacing="1.5" Margin="4,0,0,8" />
+                <Label x:Name="MembersTitle" Text="Members" TextColor="{DynamicResource Muted}" FontSize="13" Margin="4,0,0,8" />
                 <VerticalStackLayout x:Name="MembersList" Spacing="8" />
             </VerticalStackLayout>
         </ScrollView>

@@ -2,7 +2,7 @@
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
              x:Class="Zypher.VerifyCodePage"
-             BackgroundColor="#0A1020"
+             BackgroundColor="{DynamicResource Bg}"
              NavigationPage.HasNavigationBar="False">
 
     <ScrollView VerticalOptions="Center">
@@ -12,7 +12,7 @@
                              HorizontalOptions="Center">
 
             <Label Text="← Back"
-                   TextColor="#6C9BFF"
+                   TextColor="{DynamicResource Accent}"
                    FontSize="13"
                    Margin="0,0,0,24">
                 <Label.GestureRecognizers>
@@ -20,47 +20,45 @@
                 </Label.GestureRecognizers>
             </Label>
 
-            <Label Text="VERIFY YOUR EMAIL"
-                   TextColor="White"
+            <Label Text="Verify your email"
+                   TextColor="{DynamicResource Text}"
                    FontSize="26"
                    FontAttributes="Bold"
-                   CharacterSpacing="3"
                    HorizontalOptions="Center" />
 
             <Label x:Name="InfoLabel"
                    Text=""
-                   TextColor="#9AA8C7"
+                   TextColor="{DynamicResource Muted}"
                    FontSize="14"
                    HorizontalTextAlignment="Center"
                    HorizontalOptions="Center"
                    Margin="0,8,0,28" />
 
-            <Label Text="6-DIGIT CODE" TextColor="#9AA8C7" FontSize="11" CharacterSpacing="1.5" Margin="4,0,0,6" />
-            <Border Stroke="#2A3A5E" StrokeThickness="1" StrokeShape="RoundRectangle 12"
-                    BackgroundColor="#121B30" Padding="14,2" Margin="0,0,0,8">
+            <Label Text="6-DIGIT CODE" TextColor="{DynamicResource Muted}" FontSize="13" Margin="4,0,0,6" />
+            <Border Stroke="{DynamicResource LineBrush}" StrokeThickness="1" StrokeShape="RoundRectangle 12"
+                    BackgroundColor="{DynamicResource Surface}" Padding="14,2" Margin="0,0,0,8">
                 <Entry x:Name="CodeEntry" Placeholder="123456" Keyboard="Numeric" MaxLength="6"
-                       PlaceholderColor="#6B7A9C" TextColor="White" FontSize="22"
-                       HorizontalTextAlignment="Center" CharacterSpacing="6"
+                       PlaceholderColor="{DynamicResource Faint}" TextColor="{DynamicResource Text}" FontSize="22"
+                       HorizontalTextAlignment="Center"
                        BackgroundColor="Transparent" HeightRequest="52" />
             </Border>
 
-            <Label x:Name="ErrorLabel" Text="" TextColor="#FF6B6B" FontSize="13"
+            <Label x:Name="ErrorLabel" Text="" TextColor="{DynamicResource Danger}" FontSize="13"
                    IsVisible="False" Margin="4,4,0,0" />
 
             <Button x:Name="VerifyButton"
-                    Text="VERIFY"
+                    Text="Verify"
                     FontAttributes="Bold"
-                    CharacterSpacing="1"
-                    TextColor="#0A1020"
-                    BackgroundColor="#6C9BFF"
+                    TextColor="{DynamicResource OnAccent}"
+                    BackgroundColor="{DynamicResource Accent}"
                     CornerRadius="12"
                     HeightRequest="52"
                     Margin="0,20,0,0"
                     Clicked="OnVerifyClicked" />
 
             <HorizontalStackLayout HorizontalOptions="Center" Spacing="4" Margin="0,24,0,0">
-                <Label Text="Didn't get a code?" TextColor="#9AA8C7" FontSize="14" />
-                <Label x:Name="ResendLabel" Text="Resend" TextColor="#6C9BFF"
+                <Label Text="Didn't get a code?" TextColor="{DynamicResource Muted}" FontSize="14" />
+                <Label x:Name="ResendLabel" Text="Resend" TextColor="{DynamicResource Accent}"
                        FontAttributes="Bold" FontSize="14">
                     <Label.GestureRecognizers>
                         <TapGestureRecognizer Tapped="OnResendTapped" />

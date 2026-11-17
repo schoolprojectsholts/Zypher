@@ -2,32 +2,32 @@
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
              x:Class="Zypher.PhotoPreviewPage"
-             BackgroundColor="#0A1020"
+             BackgroundColor="{DynamicResource Bg}"
              NavigationPage.HasNavigationBar="False">
 
     <Grid RowDefinitions="Auto,*,Auto,Auto" Padding="16" RowSpacing="12">
 
-        <Label Grid.Row="0" Text="Send this photo?" TextColor="White" FontSize="18" FontAttributes="Bold"
+        <Label Grid.Row="0" Text="Send this photo?" TextColor="{DynamicResource Text}" FontSize="18" FontAttributes="Bold"
                HorizontalOptions="Center" />
 
-        <Border Grid.Row="1" StrokeThickness="1" Stroke="#2A3A5E" StrokeShape="RoundRectangle 14"
-                BackgroundColor="#0E1630" Padding="6">
+        <Border Grid.Row="1" StrokeThickness="1" Stroke="{DynamicResource LineBrush}" StrokeShape="RoundRectangle 14"
+                BackgroundColor="{DynamicResource Field}" Padding="6">
             <Image x:Name="PreviewImage" Aspect="AspectFit" />
         </Border>
 
         <!-- Simple editing -->
         <HorizontalStackLayout Grid.Row="2" Spacing="8" HorizontalOptions="Center">
-            <Button Text="&#8634; Left" FontSize="13" TextColor="#6C9BFF" BackgroundColor="Transparent"
-                    BorderColor="#2A3A5E" BorderWidth="1" CornerRadius="18" HeightRequest="40" Padding="14,0"
+            <Button Text="&#8634; Left" FontSize="13" TextColor="{DynamicResource Accent}" BackgroundColor="Transparent"
+                    BorderColor="{DynamicResource Line}" BorderWidth="1" CornerRadius="18" HeightRequest="40" Padding="14,0"
                     Clicked="OnRotateLeftClicked" />
-            <Button Text="&#8635; Right" FontSize="13" TextColor="#6C9BFF" BackgroundColor="Transparent"
-                    BorderColor="#2A3A5E" BorderWidth="1" CornerRadius="18" HeightRequest="40" Padding="14,0"
+            <Button Text="&#8635; Right" FontSize="13" TextColor="{DynamicResource Accent}" BackgroundColor="Transparent"
+                    BorderColor="{DynamicResource Line}" BorderWidth="1" CornerRadius="18" HeightRequest="40" Padding="14,0"
                     Clicked="OnRotateRightClicked" />
-            <Button x:Name="BwButton" Text="Black &amp; white" FontSize="13" TextColor="#6C9BFF" BackgroundColor="Transparent"
-                    BorderColor="#2A3A5E" BorderWidth="1" CornerRadius="18" HeightRequest="40" Padding="14,0"
+            <Button x:Name="BwButton" Text="Black &amp; white" FontSize="13" TextColor="{DynamicResource Accent}" BackgroundColor="Transparent"
+                    BorderColor="{DynamicResource Line}" BorderWidth="1" CornerRadius="18" HeightRequest="40" Padding="14,0"
                     Clicked="OnBlackWhiteClicked" />
-            <Button Text="Reset" FontSize="13" TextColor="#9AA8C7" BackgroundColor="Transparent"
-                    BorderColor="#2A3A5E" BorderWidth="1" CornerRadius="18" HeightRequest="40" Padding="14,0"
+            <Button Text="Reset" FontSize="13" TextColor="{DynamicResource Muted}" BackgroundColor="Transparent"
+                    BorderColor="{DynamicResource Line}" BorderWidth="1" CornerRadius="18" HeightRequest="40" Padding="14,0"
                     Clicked="OnResetClicked" />
         </HorizontalStackLayout>
 
@@ -35,18 +35,18 @@
         <VerticalStackLayout Grid.Row="3" Spacing="10">
             <Grid ColumnDefinitions="*,Auto" Padding="4,0">
                 <VerticalStackLayout Grid.Column="0" VerticalOptions="Center">
-                    <Label Text="View once" TextColor="White" FontSize="15" FontAttributes="Bold" />
-                    <Label Text="They can open it one time, then it is deleted" TextColor="#9AA8C7" FontSize="12" />
+                    <Label Text="View once" TextColor="{DynamicResource Text}" FontSize="15" FontAttributes="Bold" />
+                    <Label Text="They can open it one time, then it is deleted" TextColor="{DynamicResource Muted}" FontSize="12" />
                 </VerticalStackLayout>
-                <Switch x:Name="OnceSwitch" Grid.Column="1" OnColor="#4A78F0" ThumbColor="#6C9BFF" />
+                <Switch x:Name="OnceSwitch" Grid.Column="1" OnColor="{DynamicResource Accent}" ThumbColor="{DynamicResource Accent}" />
             </Grid>
 
             <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
-                <Button Grid.Column="0" Text="CANCEL" FontAttributes="Bold" TextColor="#6C9BFF"
-                        BackgroundColor="Transparent" BorderColor="#2A3A5E" BorderWidth="1"
+                <Button Grid.Column="0" Text="Cancel" FontAttributes="Bold" TextColor="{DynamicResource Accent}"
+                        BackgroundColor="Transparent" BorderColor="{DynamicResource Line}" BorderWidth="1"
                         CornerRadius="22" HeightRequest="46" Clicked="OnCancelClicked" />
-                <Button Grid.Column="1" Text="SEND" FontAttributes="Bold" TextColor="#0A1020"
-                        BackgroundColor="#6C9BFF" CornerRadius="22" HeightRequest="46" Clicked="OnSendClicked" />
+                <Button Grid.Column="1" Text="Send" FontAttributes="Bold" TextColor="{DynamicResource OnAccent}"
+                        BackgroundColor="{DynamicResource Accent}" CornerRadius="22" HeightRequest="46" Clicked="OnSendClicked" />
             </Grid>
         </VerticalStackLayout>
     </Grid>

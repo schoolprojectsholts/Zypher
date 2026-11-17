@@ -89,7 +89,7 @@ namespace Zypher
         private void SetBusy(bool busy)
         {
             RegisterButton.IsEnabled = !busy;
-            RegisterButton.Text = busy ? "SENDING..." : "SEND VERIFICATION CODE";
+            RegisterButton.Text = busy ? "Sending…" : "Send verification code";
         }
     }
 }

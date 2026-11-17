@@ -2,7 +2,7 @@
 <ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
              x:Class="Zypher.RegisterPage"
-             BackgroundColor="#0A1020"
+             BackgroundColor="{DynamicResource Bg}"
              NavigationPage.HasNavigationBar="False">
 
     <ScrollView VerticalOptions="Center">
@@ -12,7 +12,7 @@
                              HorizontalOptions="Center">
 
             <Label Text="← Back to login"
-                   TextColor="#6C9BFF"
+                   TextColor="{DynamicResource Accent}"
                    FontSize="13"
                    Margin="0,0,0,24">
                 <Label.GestureRecognizers>
@@ -20,60 +20,58 @@
                 </Label.GestureRecognizers>
             </Label>
 
-            <Label Text="CREATE ACCOUNT"
-                   TextColor="White"
+            <Label Text="Create account"
+                   TextColor="{DynamicResource Text}"
                    FontSize="26"
                    FontAttributes="Bold"
-                   CharacterSpacing="3"
                    HorizontalOptions="Center" />
 
             <Label Text="We'll email you a code to verify it's you"
-                   TextColor="#9AA8C7"
+                   TextColor="{DynamicResource Muted}"
                    FontSize="14"
                    HorizontalOptions="Center"
                    Margin="0,4,0,28" />
 
-            <Label Text="USERNAME" TextColor="#9AA8C7" FontSize="11" CharacterSpacing="1.5" Margin="4,0,0,6" />
-            <Border Stroke="#2A3A5E" StrokeThickness="1" StrokeShape="RoundRectangle 12"
-                    BackgroundColor="#121B30" Padding="14,2" Margin="0,0,0,16">
+            <Label Text="Username" TextColor="{DynamicResource Muted}" FontSize="13" Margin="4,0,0,6" />
+            <Border Stroke="{DynamicResource LineBrush}" StrokeThickness="1" StrokeShape="RoundRectangle 12"
+                    BackgroundColor="{DynamicResource Surface}" Padding="14,2" Margin="0,0,0,16">
                 <Entry x:Name="UsernameEntry" Placeholder="3-20 letters, numbers or _"
-                       PlaceholderColor="#6B7A9C" TextColor="White"
+                       PlaceholderColor="{DynamicResource Faint}" TextColor="{DynamicResource Text}"
                        BackgroundColor="Transparent" HeightRequest="46" />
             </Border>
 
-            <Label Text="EMAIL" TextColor="#9AA8C7" FontSize="11" CharacterSpacing="1.5" Margin="4,0,0,6" />
-            <Border Stroke="#2A3A5E" StrokeThickness="1" StrokeShape="RoundRectangle 12"
-                    BackgroundColor="#121B30" Padding="14,2" Margin="0,0,0,16">
+            <Label Text="Email" TextColor="{DynamicResource Muted}" FontSize="13" Margin="4,0,0,6" />
+            <Border Stroke="{DynamicResource LineBrush}" StrokeThickness="1" StrokeShape="RoundRectangle 12"
+                    BackgroundColor="{DynamicResource Surface}" Padding="14,2" Margin="0,0,0,16">
                 <Entry x:Name="EmailEntry" Placeholder="you@example.com" Keyboard="Email"
-                       PlaceholderColor="#6B7A9C" TextColor="White"
+                       PlaceholderColor="{DynamicResource Faint}" TextColor="{DynamicResource Text}"
                        BackgroundColor="Transparent" HeightRequest="46" />
             </Border>
 
-            <Label Text="PASSWORD" TextColor="#9AA8C7" FontSize="11" CharacterSpacing="1.5" Margin="4,0,0,6" />
-            <Border Stroke="#2A3A5E" StrokeThickness="1" StrokeShape="RoundRectangle 12"
-                    BackgroundColor="#121B30" Padding="14,2" Margin="0,0,0,16">
+            <Label Text="Password" TextColor="{DynamicResource Muted}" FontSize="13" Margin="4,0,0,6" />
+            <Border Stroke="{DynamicResource LineBrush}" StrokeThickness="1" StrokeShape="RoundRectangle 12"
+                    BackgroundColor="{DynamicResource Surface}" Padding="14,2" Margin="0,0,0,16">
                 <Entry x:Name="PasswordEntry" Placeholder="At least 8 characters, letters and numbers"
-                       PlaceholderColor="#6B7A9C" TextColor="White" IsPassword="True"
+                       PlaceholderColor="{DynamicResource Faint}" TextColor="{DynamicResource Text}" IsPassword="True"
                        BackgroundColor="Transparent" HeightRequest="46" />
             </Border>
 
-            <Label Text="CONFIRM PASSWORD" TextColor="#9AA8C7" FontSize="11" CharacterSpacing="1.5" Margin="4,0,0,6" />
-            <Border Stroke="#2A3A5E" StrokeThickness="1" StrokeShape="RoundRectangle 12"
-                    BackgroundColor="#121B30" Padding="14,2" Margin="0,0,0,8">
+            <Label Text="Confirm password" TextColor="{DynamicResource Muted}" FontSize="13" Margin="4,0,0,6" />
+            <Border Stroke="{DynamicResource LineBrush}" StrokeThickness="1" StrokeShape="RoundRectangle 12"
+                    BackgroundColor="{DynamicResource Surface}" Padding="14,2" Margin="0,0,0,8">
                 <Entry x:Name="ConfirmEntry" Placeholder="Repeat your password"
-                       PlaceholderColor="#6B7A9C" TextColor="White" IsPassword="True"
+                       PlaceholderColor="{DynamicResource Faint}" TextColor="{DynamicResource Text}" IsPassword="True"
                        BackgroundColor="Transparent" HeightRequest="46" />
             </Border>
 
-            <Label x:Name="ErrorLabel" Text="" TextColor="#FF6B6B" FontSize="13"
+            <Label x:Name="ErrorLabel" Text="" TextColor="{DynamicResource Danger}" FontSize="13"
                    IsVisible="False" Margin="4,4,0,0" />
 
             <Button x:Name="RegisterButton"
-                    Text="SEND VERIFICATION CODE"
+                    Text="Send verification code"
                     FontAttributes="Bold"
-                    CharacterSpacing="1"
-                    TextColor="#0A1020"
-                    BackgroundColor="#6C9BFF"
+                    TextColor="{DynamicResource OnAccent}"
+                    BackgroundColor="{DynamicResource Accent}"
                     CornerRadius="12"
                     HeightRequest="52"
                     Margin="0,24,0,0"

@@ -4,31 +4,24 @@
              xmlns:shapes="clr-namespace:Microsoft.Maui.Controls.Shapes;assembly=Microsoft.Maui.Controls"
              xmlns:local="clr-namespace:Zypher"
              x:Class="Zypher.ChatPage"
-             BackgroundColor="#0A1020">
+             BackgroundColor="{DynamicResource Bg}">
 
     <Grid RowDefinitions="Auto,*,Auto,Auto">
-        <Grid.Background>
-            <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                <GradientStop Color="#0D1735" Offset="0.0" />
-                <GradientStop Color="#0A1020" Offset="0.5" />
-                <GradientStop Color="#0F1C40" Offset="1.0" />
-            </LinearGradientBrush>
-        </Grid.Background>
 
 
         <!-- Header -->
-        <Grid Grid.Row="0" ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="10" Padding="14,12" BackgroundColor="#121B30">
-            <Button Grid.Column="0" x:Name="BackButton" Text="&#8592;" FontSize="20" TextColor="#6C9BFF"
-                    BackgroundColor="Transparent" BorderColor="#2A3A5E" BorderWidth="1"
+        <Grid Grid.Row="0" ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="10" Padding="14,12" BackgroundColor="{DynamicResource Surface}">
+            <Button Grid.Column="0" x:Name="BackButton" Text="&#8592;" FontSize="20" TextColor="{DynamicResource Accent}"
+                    BackgroundColor="Transparent" BorderColor="{DynamicResource Line}" BorderWidth="1"
                     CornerRadius="12" WidthRequest="44" HeightRequest="44" Padding="0"
                     Clicked="OnBackClicked" />
             <Border Grid.Column="1" WidthRequest="44" HeightRequest="44" StrokeThickness="0"
-                    StrokeShape="RoundRectangle 22" BackgroundColor="#4A78F0">
+                    StrokeShape="RoundRectangle 22" BackgroundColor="{DynamicResource Avatar}">
                 <Border.GestureRecognizers>
                     <TapGestureRecognizer Tapped="OnHeaderTapped" />
                 </Border.GestureRecognizers>
                 <Grid>
-                    <Label x:Name="AvatarLabel" Text="?" TextColor="White" FontSize="18" FontAttributes="Bold"
+                    <Label x:Name="AvatarLabel" Text="?" TextColor="{DynamicResource Text}" FontSize="18" FontAttributes="Bold"
                            HorizontalOptions="Center" VerticalOptions="Center" />
                     <Image x:Name="HeaderPhoto" Aspect="AspectFill" IsVisible="False" />
                 </Grid>
@@ -37,25 +30,12 @@
                 <VerticalStackLayout.GestureRecognizers>
                     <TapGestureRecognizer Tapped="OnHeaderTapped" />
                 </VerticalStackLayout.GestureRecognizers>
-                <Label x:Name="TitleLabel" Text="" TextColor="White" FontSize="17" FontAttributes="Bold"
+                <Label x:Name="TitleLabel" Text="" TextColor="{DynamicResource Text}" FontSize="17" FontAttributes="Bold"
                        LineBreakMode="TailTruncation" />
-                <Label x:Name="SubtitleLabel" Text="" TextColor="#9AA8C7" FontSize="12" />
+                <Label x:Name="SubtitleLabel" Text="" TextColor="{DynamicResource Muted}" FontSize="12" />
             </VerticalStackLayout>
-            <!-- Games button (a line-drawn game controller) -->
-            <Border Grid.Column="3" x:Name="GamesButton" WidthRequest="44" HeightRequest="44"
-                    StrokeShape="RoundRectangle 12" Stroke="#2A3A5E" StrokeThickness="1"
-                    BackgroundColor="Transparent" Padding="0">
-                <Border.GestureRecognizers>
-                    <TapGestureRecognizer Tapped="OnGamesClicked" />
-                </Border.GestureRecognizers>
-                <shapes:Path Data="M7 7L17 7A5 5 0 0 1 21.9 13L21.1 17A2.5 2.5 0 0 1 16.3 18L15.5 16L8.5 16L7.7 18A2.5 2.5 0 0 1 2.9 17L2.1 13A5 5 0 0 1 7 7Z M7 10.5L7 13.5 M5.5 12L8.5 12 M15.5 11.5L15.51 11.5 M18 13L18.01 13"
-                             Stroke="#6C9BFF" StrokeThickness="1.8" Fill="Transparent"
-                             StrokeLineCap="Round" StrokeLineJoin="Round"
-                             Aspect="Uniform" WidthRequest="24" HeightRequest="24"
-                             HorizontalOptions="Center" VerticalOptions="Center" />
-            </Border>
-            <Button Grid.Column="4" Text="&#8942;" FontSize="22" TextColor="#6C9BFF"
-                    BackgroundColor="Transparent" BorderColor="#2A3A5E" BorderWidth="1"
+            <Button Grid.Column="3" Text="&#8942;" FontSize="22" TextColor="{DynamicResource Accent}"
+                    BackgroundColor="Transparent" BorderColor="{DynamicResource Line}" BorderWidth="1"
                     CornerRadius="12" WidthRequest="44" HeightRequest="44" Padding="0"
                     Clicked="OnMenuClicked" />
         </Grid>
@@ -70,13 +50,13 @@
 
                             <!-- Their picture (left side) -->
                             <Border Grid.Column="0" WidthRequest="36" HeightRequest="36" VerticalOptions="End"
-                                StrokeThickness="0" StrokeShape="RoundRectangle 18" BackgroundColor="#1B2A4A"
+                                StrokeThickness="0" StrokeShape="RoundRectangle 18" BackgroundColor="{DynamicResource Avatar}"
                                 IsVisible="{Binding ShowLeftAvatar}" Opacity="{Binding AvatarOpacity}">
                                 <Border.GestureRecognizers>
                                     <TapGestureRecognizer Tapped="OnPersonTapped" />
                                 </Border.GestureRecognizers>
                                 <Grid>
-                                    <Label Text="{Binding Initial}" IsVisible="{Binding NoAvatar}" TextColor="White"
+                                    <Label Text="{Binding Initial}" IsVisible="{Binding NoAvatar}" TextColor="{DynamicResource Text}"
                                        FontSize="15" FontAttributes="Bold"
                                        HorizontalOptions="Center" VerticalOptions="Center" />
                                     <Image Source="{Binding AvatarSource}" IsVisible="{Binding HasAvatar}" Aspect="AspectFill" />
@@ -86,7 +66,8 @@
                             <!-- The message (and, under it, the small pictures of people who have read it) -->
                             <VerticalStackLayout Grid.Column="1" Spacing="3" HorizontalOptions="{Binding Alignment}">
                                 <Border BackgroundColor="{Binding BubbleColor}"
-                                    StrokeThickness="0"
+                                    Stroke="{Binding BubbleStroke}"
+                                    StrokeThickness="1"
                                     StrokeShape="RoundRectangle 18"
                                     Padding="{Binding BubblePadding}"
                                     MaximumWidthRequest="300"
@@ -109,7 +90,7 @@
                                             <!-- Little photo icon, only for view-once photos -->
                                             <shapes:Path IsVisible="{Binding IsOnce}"
                                                      Data="M5 3L19 3A2 2 0 0 1 21 5L21 19A2 2 0 0 1 19 21L5 21A2 2 0 0 1 3 19L3 5A2 2 0 0 1 5 3Z M10 8.5A1.5 1.5 0 1 1 7 8.5A1.5 1.5 0 1 1 10 8.5Z M21 15L16 10L5 21"
-                                                     Stroke="#CFE0FF" StrokeThickness="1.8" Fill="Transparent"
+                                                     Stroke="{Binding TextBrush}" StrokeThickness="1.8" Fill="Transparent"
                                                      StrokeLineCap="Round" StrokeLineJoin="Round"
                                                      Aspect="Uniform" WidthRequest="18" HeightRequest="18"
                                                      VerticalOptions="Center" />
@@ -133,10 +114,10 @@
                                     <BindableLayout.ItemTemplate>
                                         <DataTemplate>
                                             <Border WidthRequest="16" HeightRequest="16" StrokeThickness="0"
-                                                StrokeShape="RoundRectangle 8" BackgroundColor="#1B2A4A">
+                                                StrokeShape="RoundRectangle 8" BackgroundColor="{DynamicResource Avatar}">
                                                 <Grid>
                                                     <Label Text="{Binding Initial}" IsVisible="{Binding NoPicture}"
-                                                       TextColor="White" FontSize="8" FontAttributes="Bold"
+                                                       TextColor="{DynamicResource Text}" FontSize="8" FontAttributes="Bold"
                                                        HorizontalOptions="Center" VerticalOptions="Center" />
                                                     <Image Source="{Binding Picture}" IsVisible="{Binding HasPicture}"
                                                        Aspect="AspectFill" />
@@ -149,13 +130,13 @@
 
                             <!-- My picture (right side) -->
                             <Border Grid.Column="2" WidthRequest="36" HeightRequest="36" VerticalOptions="End"
-                                StrokeThickness="0" StrokeShape="RoundRectangle 18" BackgroundColor="#1B2A4A"
+                                StrokeThickness="0" StrokeShape="RoundRectangle 18" BackgroundColor="{DynamicResource Avatar}"
                                 IsVisible="{Binding ShowRightAvatar}" Opacity="{Binding AvatarOpacity}">
                                 <Border.GestureRecognizers>
                                     <TapGestureRecognizer Tapped="OnPersonTapped" />
                                 </Border.GestureRecognizers>
                                 <Grid>
-                                    <Label Text="{Binding Initial}" IsVisible="{Binding NoAvatar}" TextColor="White"
+                                    <Label Text="{Binding Initial}" IsVisible="{Binding NoAvatar}" TextColor="{DynamicResource Text}"
                                        FontSize="15" FontAttributes="Bold"
                                        HorizontalOptions="Center" VerticalOptions="Center" />
                                     <Image Source="{Binding AvatarSource}" IsVisible="{Binding HasAvatar}" Aspect="AspectFill" />
@@ -172,13 +153,13 @@
             <!-- Pen button (round, bottom right of the messages) -->
             <Border x:Name="PenButton" WidthRequest="48" HeightRequest="48"
                     HorizontalOptions="End" VerticalOptions="End" Margin="0,0,14,14"
-                    StrokeShape="RoundRectangle 24" Stroke="#2A3A5E" StrokeThickness="1"
-                    BackgroundColor="#E6121B30" Padding="0">
+                    StrokeShape="RoundRectangle 24" Stroke="{DynamicResource LineBrush}" StrokeThickness="1"
+                    BackgroundColor="{DynamicResource Surface}" Padding="0">
                 <Border.GestureRecognizers>
                     <TapGestureRecognizer Tapped="OnPenClicked" />
                 </Border.GestureRecognizers>
                 <shapes:Path Data="M4 20L8 19L19 8A2.1 2.1 0 0 0 16 5L5 16L4 20Z M14 7L17 10"
-                             Stroke="#6C9BFF" StrokeThickness="1.8" Fill="Transparent"
+                             Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.8" Fill="Transparent"
                              StrokeLineCap="Round" StrokeLineJoin="Round"
                              Aspect="Uniform" WidthRequest="22" HeightRequest="22"
                              HorizontalOptions="Center" VerticalOptions="Center" />
@@ -186,76 +167,76 @@
 
             <!-- Pen tools (colours, sizes, clear, done) shown while drawing -->
             <Border x:Name="InkBar" IsVisible="False" VerticalOptions="End"
-                    StrokeThickness="1" Stroke="#2A3A5E" StrokeShape="RoundRectangle 18"
-                    BackgroundColor="#F0121B30" Margin="10,0,10,10" Padding="0" />
+                    StrokeThickness="1" Stroke="{DynamicResource LineBrush}" StrokeShape="RoundRectangle 18"
+                    BackgroundColor="{DynamicResource Surface}" Margin="10,0,10,10" Padding="0" />
         </Grid>
 
         <!-- Emoji picker (hidden until the emoji button is pressed) -->
-        <Border Grid.Row="2" x:Name="EmojiPanel" IsVisible="False" BackgroundColor="#121B30"
-                Stroke="#2A3A5E" StrokeThickness="1" StrokeShape="RoundRectangle 0" Padding="8,6">
+        <Border Grid.Row="2" x:Name="EmojiPanel" IsVisible="False" BackgroundColor="{DynamicResource Surface}"
+                Stroke="{DynamicResource LineBrush}" StrokeThickness="1" StrokeShape="RoundRectangle 0" Padding="8,6">
             <ScrollView HeightRequest="190">
                 <FlexLayout x:Name="EmojiGrid" Wrap="Wrap" JustifyContent="Start" />
             </ScrollView>
         </Border>
 
         <!-- GIF picker (hidden until the GIF button is pressed) -->
-        <Border Grid.Row="2" x:Name="GifPanel" IsVisible="False" BackgroundColor="#121B30"
-                Stroke="#2A3A5E" StrokeThickness="1" StrokeShape="RoundRectangle 0" Padding="10,8">
+        <Border Grid.Row="2" x:Name="GifPanel" IsVisible="False" BackgroundColor="{DynamicResource Surface}"
+                Stroke="{DynamicResource LineBrush}" StrokeThickness="1" StrokeShape="RoundRectangle 0" Padding="10,8">
             <VerticalStackLayout Spacing="6">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                    <Border Grid.Column="0" Stroke="#2A3A5E" StrokeThickness="1" StrokeShape="RoundRectangle 18"
-                            BackgroundColor="#0E1630" Padding="14,0">
-                        <Entry x:Name="GifSearchEntry" Placeholder="Search GIFs" PlaceholderColor="#6B7A9C"
-                               TextColor="White" BackgroundColor="Transparent" HeightRequest="40"
+                    <Border Grid.Column="0" Stroke="{DynamicResource LineBrush}" StrokeThickness="1" StrokeShape="RoundRectangle 18"
+                            BackgroundColor="{DynamicResource Field}" Padding="14,0">
+                        <Entry x:Name="GifSearchEntry" Placeholder="Search GIFs" PlaceholderColor="{DynamicResource Faint}"
+                               TextColor="{DynamicResource Text}" BackgroundColor="Transparent" HeightRequest="40"
                                ReturnType="Search" Completed="OnGifSearchClicked" />
                     </Border>
-                    <Button Grid.Column="1" Text="SEARCH" FontSize="12" FontAttributes="Bold" TextColor="#0A1020"
-                            BackgroundColor="#6C9BFF" CornerRadius="18" HeightRequest="40" Clicked="OnGifSearchClicked" />
+                    <Button Grid.Column="1" Text="Search" FontSize="12" FontAttributes="Bold" TextColor="{DynamicResource OnAccent}"
+                            BackgroundColor="{DynamicResource Accent}" CornerRadius="18" HeightRequest="40" Clicked="OnGifSearchClicked" />
                 </Grid>
-                <Label x:Name="GifStatusLabel" Text="" TextColor="#9AA8C7" FontSize="12" />
+                <Label x:Name="GifStatusLabel" Text="" TextColor="{DynamicResource Muted}" FontSize="12" />
                 <ScrollView HeightRequest="190">
                     <FlexLayout x:Name="GifGrid" Wrap="Wrap" JustifyContent="Start" />
                 </ScrollView>
-                <Label Text="Powered by GIPHY" TextColor="#6B7A9C" FontSize="10" HorizontalOptions="End" />
+                <Label Text="Powered by GIPHY" TextColor="{DynamicResource Faint}" FontSize="10" HorizontalOptions="End" />
             </VerticalStackLayout>
         </Border>
 
         <!-- Input -->
-        <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,Auto,*,Auto" Padding="12" ColumnSpacing="6" BackgroundColor="#121B30">
+        <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,Auto,*,Auto" Padding="12" ColumnSpacing="6" BackgroundColor="{DynamicResource Surface}">
             <Border Grid.Column="0" x:Name="EmojiButton" WidthRequest="44" HeightRequest="44"
-                    StrokeShape="RoundRectangle 22" Stroke="#2A3A5E" StrokeThickness="1"
+                    StrokeShape="RoundRectangle 22" Stroke="{DynamicResource LineBrush}" StrokeThickness="1"
                     BackgroundColor="Transparent" Padding="0">
                 <Border.GestureRecognizers>
                     <TapGestureRecognizer Tapped="OnEmojiButtonClicked" />
                 </Border.GestureRecognizers>
                 <shapes:Path Data="M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12Z M8 14C8 14 9.5 16 12 16C14.5 16 16 14 16 14 M9 9L9.01 9 M15 9L15.01 9"
-                             Stroke="#6C9BFF" StrokeThickness="1.8" Fill="Transparent"
+                             Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.8" Fill="Transparent"
                              StrokeLineCap="Round" StrokeLineJoin="Round"
                              Aspect="Uniform" WidthRequest="22" HeightRequest="22"
                              HorizontalOptions="Center" VerticalOptions="Center" />
             </Border>
             <Border Grid.Column="1" x:Name="PhotoButton" WidthRequest="44" HeightRequest="44"
-                    StrokeShape="RoundRectangle 22" Stroke="#2A3A5E" StrokeThickness="1"
+                    StrokeShape="RoundRectangle 22" Stroke="{DynamicResource LineBrush}" StrokeThickness="1"
                     BackgroundColor="Transparent" Padding="0">
                 <Border.GestureRecognizers>
                     <TapGestureRecognizer Tapped="OnPhotoClicked" />
                 </Border.GestureRecognizers>
                 <shapes:Path Data="M5 3L19 3A2 2 0 0 1 21 5L21 19A2 2 0 0 1 19 21L5 21A2 2 0 0 1 3 19L3 5A2 2 0 0 1 5 3Z M10 8.5A1.5 1.5 0 1 1 7 8.5A1.5 1.5 0 1 1 10 8.5Z M21 15L16 10L5 21"
-                             Stroke="#6C9BFF" StrokeThickness="1.8" Fill="Transparent"
+                             Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.8" Fill="Transparent"
                              StrokeLineCap="Round" StrokeLineJoin="Round"
                              Aspect="Uniform" WidthRequest="22" HeightRequest="22"
                              HorizontalOptions="Center" VerticalOptions="Center" />
             </Border>
             <Button Grid.Column="2" x:Name="GifButton" Text="GIF" FontSize="12" FontAttributes="Bold"
-                    TextColor="#6C9BFF" BackgroundColor="Transparent" BorderColor="#2A3A5E" BorderWidth="1"
+                    TextColor="{DynamicResource Accent}" BackgroundColor="Transparent" BorderColor="{DynamicResource Line}" BorderWidth="1"
                     CornerRadius="22" WidthRequest="44" HeightRequest="44" Padding="0"
                     Clicked="OnGifButtonClicked" />
-            <Border Grid.Column="3" Stroke="#2A3A5E" StrokeThickness="1" StrokeShape="RoundRectangle 22"
-                    BackgroundColor="#0E1630" Padding="16,0">
+            <Border Grid.Column="3" Stroke="{DynamicResource LineBrush}" StrokeThickness="1" StrokeShape="RoundRectangle 22"
+                    BackgroundColor="{DynamicResource Field}" Padding="16,0">
                 <Entry x:Name="MessageEntry"
                        Placeholder="Type a message"
-                       PlaceholderColor="#6B7A9C"
-                       TextColor="White"
+                       PlaceholderColor="{DynamicResource Faint}"
+                       TextColor="{DynamicResource Text}"
                        BackgroundColor="Transparent"
                        HeightRequest="44"
                        ReturnType="Send"
@@ -263,10 +244,10 @@
                        Completed="OnSendClicked" />
             </Border>
             <Button Grid.Column="4"
-                    Text="SEND"
+                    Text="Send"
                     FontAttributes="Bold"
-                    TextColor="#0A1020"
-                    BackgroundColor="#6C9BFF"
+                    TextColor="{DynamicResource OnAccent}"
+                    BackgroundColor="{DynamicResource Accent}"
                     CornerRadius="22"
                     HeightRequest="44"
                     WidthRequest="80"
@@ -274,13 +255,13 @@
         </Grid>
 
         <!-- Full-screen viewer for view-once photos (on top of everything, hidden until a photo is opened) -->
-        <Grid x:Name="OnceOverlay" Grid.RowSpan="4" IsVisible="False" BackgroundColor="#F2050A14"
+        <Grid x:Name="OnceOverlay" Grid.RowSpan="4" IsVisible="False" BackgroundColor="#F2121110"
               RowDefinitions="Auto,*,Auto" Padding="16">
             <Label Grid.Row="0" Text="View-once photo  ·  it disappears when you close it"
-                   TextColor="#9AA8C7" FontSize="13" HorizontalOptions="Center" Margin="0,8,0,0" />
+                   TextColor="#D8D2C8" FontSize="13" HorizontalOptions="Center" Margin="0,8,0,0" />
             <Image x:Name="OnceImage" Grid.Row="1" Aspect="AspectFit" Margin="0,12" />
-            <Button Grid.Row="2" Text="CLOSE" FontAttributes="Bold" TextColor="#0A1020"
-                    BackgroundColor="#6C9BFF" CornerRadius="22" HeightRequest="44"
+            <Button Grid.Row="2" Text="Close" FontAttributes="Bold" TextColor="{DynamicResource OnAccent}"
+                    BackgroundColor="{DynamicResource Accent}" CornerRadius="22" HeightRequest="44"
                     HorizontalOptions="Center" WidthRequest="160" Clicked="OnOnceCloseClicked" />
         </Grid>
     </Grid>

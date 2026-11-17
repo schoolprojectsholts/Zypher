@@ -3,19 +3,11 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
              xmlns:shapes="clr-namespace:Microsoft.Maui.Controls.Shapes;assembly=Microsoft.Maui.Controls"
              x:Class="Zypher.LoginPage"
-             BackgroundColor="#0A1020"
+             BackgroundColor="{DynamicResource Bg}"
              NavigationPage.HasNavigationBar="False">
 
     <Grid>
 
-        <!-- Subtle background glow effect using layered shapes -->
-        <Ellipse Fill="#1B2A4A"
-                 WidthRequest="500"
-                 HeightRequest="500"
-                 Opacity="0.35"
-                 HorizontalOptions="Center"
-                 VerticalOptions="Start"
-                 TranslationY="-220" />
 
         <ScrollView VerticalOptions="Center">
             <VerticalStackLayout Padding="32,24"
@@ -23,72 +15,57 @@
                                   MaximumWidthRequest="420"
                                   HorizontalOptions="Center">
 
-                <!-- Logo / Brand -->
-                <Border Stroke="#6C9BFF"
-                        StrokeThickness="1.5"
-                        StrokeShape="RoundRectangle 20"
-                        BackgroundColor="#121B30"
-                        WidthRequest="88"
-                        HeightRequest="88"
-                        HorizontalOptions="Center"
-                        Margin="0,0,0,20">
-                    <Label Text="&#128274;"
-                           FontSize="36"
-                           HorizontalOptions="Center"
-                           VerticalOptions="Center" />
-                </Border>
+                <!-- Name -->
+                <Label FontSize="34" FontAttributes="Bold" HorizontalOptions="Start">
+                    <Label.FormattedText>
+                        <FormattedString>
+                            <Span Text="zypher" TextColor="{DynamicResource Text}" />
+                            <Span Text="." TextColor="{DynamicResource Accent}" />
+                        </FormattedString>
+                    </Label.FormattedText>
+                </Label>
 
-                <Label Text="ZYPHER"
-                       TextColor="White"
-                       FontSize="30"
-                       FontAttributes="Bold"
-                       CharacterSpacing="4"
-                       HorizontalOptions="Center" />
-
-                <Label Text="Encrypted messaging, end to end"
-                       TextColor="#9AA8C7"
+                <Label Text="Private chats, only for the people in them."
+                       TextColor="{DynamicResource Muted}"
                        FontSize="14"
-                       HorizontalOptions="Center"
-                       Margin="0,4,0,36" />
+                       Margin="0,2,0,34" />
 
                 <!-- Username field -->
-                <Label Text="USERNAME"
-                       TextColor="#9AA8C7"
-                       FontSize="11"
-                       CharacterSpacing="1.5"
+                <Label Text="Username"
+                       TextColor="{DynamicResource Muted}"
+                       FontSize="13"
                        Margin="4,0,0,6" />
-                <Border Stroke="#2A3A5E"
+                <Border Stroke="{DynamicResource LineBrush}"
                         StrokeThickness="1"
                         StrokeShape="RoundRectangle 12"
-                        BackgroundColor="#121B30"
+                        BackgroundColor="{DynamicResource Surface}"
                         Padding="14,2"
                         Margin="0,0,0,18">
                     <Entry x:Name="UsernameEntry"
                            Placeholder="your_username"
-                           PlaceholderColor="#6B7A9C"
-                           TextColor="White"
+                           PlaceholderColor="{DynamicResource Faint}"
+                           TextColor="{DynamicResource Text}"
                            BackgroundColor="Transparent"
                            HeightRequest="46" />
                 </Border>
 
                 <!-- Password field -->
-                <Label Text="PASSWORD"
-                       TextColor="#9AA8C7"
-                       FontSize="11"
-                       CharacterSpacing="1.5"
+                <Label Text="Password"
+                       TextColor="{DynamicResource Muted}"
+                       FontSize="13"
                        Margin="4,0,0,6" />
-                <Border Stroke="#2A3A5E"
+                <Border Stroke="{DynamicResource LineBrush}"
                         StrokeThickness="1"
                         StrokeShape="RoundRectangle 12"
-                        BackgroundColor="#121B30"
+                        BackgroundColor="{DynamicResource Surface}"
                         Padding="14,2"
                         Margin="0,0,0,8">
                     <Grid ColumnDefinitions="*,Auto">
                         <Entry x:Name="PasswordEntry"
                                Grid.Column="0"
                                Placeholder="password"
-                               PlaceholderColor="#6B7A9C"
-                               TextColor="White"
+                               PlaceholderColor="{DynamicResource Faint}"
+                               TextColor="{DynamicResource Text}"
                                BackgroundColor="Transparent"
                                IsPassword="True"
                                HeightRequest="46" />
@@ -100,12 +77,12 @@
                             </Border.GestureRecognizers>
                             <Grid>
                                 <shapes:Path Data="M1 12C1 12 5 5 12 5C19 5 23 12 23 12C23 12 19 19 12 19C5 19 1 12 1 12Z M15 12A3 3 0 1 1 9 12A3 3 0 1 1 15 12Z"
-                                             Stroke="#9AA8C7" StrokeThickness="1.8" Fill="Transparent"
+                                             Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.8" Fill="Transparent"
                                              StrokeLineCap="Round" StrokeLineJoin="Round"
                                              Aspect="Uniform" WidthRequest="22" HeightRequest="22"
                                              HorizontalOptions="Center" VerticalOptions="Center" />
                                 <shapes:Path x:Name="EyeSlash" Data="M3 3L21 21"
-                                             Stroke="#9AA8C7" StrokeThickness="1.8" Fill="Transparent"
+                                             Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.8" Fill="Transparent"
                                              StrokeLineCap="Round"
                                              Aspect="Uniform" WidthRequest="22" HeightRequest="22"
                                              HorizontalOptions="Center" VerticalOptions="Center"
@@ -118,14 +95,14 @@
                 <!-- Error message -->
                 <Label x:Name="ErrorLabel"
                        Text=""
-                       TextColor="#FF6B6B"
+                       TextColor="{DynamicResource Danger}"
                        FontSize="13"
                        IsVisible="False"
                        Margin="4,4,0,0" />
 
                 <!-- Forgot password -->
                 <Label Text="Forgot password?"
-                       TextColor="#6C9BFF"
+                       TextColor="{DynamicResource Accent}"
                        FontSize="13"
                        HorizontalOptions="End"
                        Margin="0,10,4,28">
@@ -136,11 +113,10 @@
 
                 <!-- Login button -->
                 <Button x:Name="LoginButton"
-                        Text="LOG IN"
+                        Text="Log in"
                         FontAttributes="Bold"
-                        CharacterSpacing="1"
-                        TextColor="#0A1020"
-                        BackgroundColor="#6C9BFF"
+                        TextColor="{DynamicResource OnAccent}"
+                        BackgroundColor="{DynamicResource Accent}"
                         CornerRadius="12"
                         HeightRequest="52"
                         Clicked="OnLoginClicked" />
@@ -149,23 +125,36 @@
                 <ActivityIndicator x:Name="LoadingIndicator"
                                    IsVisible="False"
                                    IsRunning="False"
-                                   Color="#6C9BFF"
+                                   Color="{DynamicResource Accent}"
                                    Margin="0,16,0,0" />
 
                 <!-- Divider -->
                 <Grid ColumnDefinitions="*,Auto,*" Margin="0,28,0,20" VerticalOptions="Center">
-                    <BoxView Grid.Column="0" HeightRequest="1" BackgroundColor="#2A3A5E" VerticalOptions="Center" />
-                    <Label Grid.Column="1" Text="or" TextColor="#6B7A9C" FontSize="12" Margin="12,0" />
-                    <BoxView Grid.Column="2" HeightRequest="1" BackgroundColor="#2A3A5E" VerticalOptions="Center" />
+                    <BoxView Grid.Column="0" HeightRequest="1" BackgroundColor="{DynamicResource Line}" VerticalOptions="Center" />
+                    <Label Grid.Column="1" Text="or" TextColor="{DynamicResource Faint}" FontSize="12" Margin="12,0" />
+                    <BoxView Grid.Column="2" HeightRequest="1" BackgroundColor="{DynamicResource Line}" VerticalOptions="Center" />
                 </Grid>
+
+                <!-- Continue with Google (Windows) -->
+                <Button x:Name="GoogleButton"
+                        Text="Continue with Google"
+                        FontAttributes="Bold"
+                        TextColor="{DynamicResource Text}"
+                        BackgroundColor="{DynamicResource Surface}"
+                        BorderColor="{DynamicResource Line}"
+                        BorderWidth="1"
+                        CornerRadius="12"
+                        HeightRequest="52"
+                        Margin="0,0,0,24"
+                        Clicked="OnGoogleClicked" />
 
                 <!-- Sign up link -->
                 <HorizontalStackLayout HorizontalOptions="Center" Spacing="4">
-                    <Label Text="Don't have an account?"
-                           TextColor="#9AA8C7"
+                    <Label Text="No account yet?"
+                           TextColor="{DynamicResource Muted}"
                            FontSize="14" />
                     <Label Text="Sign up"
-                           TextColor="#6C9BFF"
+                           TextColor="{DynamicResource Accent}"
                            FontAttributes="Bold"
                            FontSize="14">
                         <Label.GestureRecognizers>
@@ -175,11 +164,19 @@
                 </HorizontalStackLayout>
 
                 <!-- Security note -->
-                <Label Text="&#128274; Your messages are end-to-end encrypted"
-                       TextColor="#6B7A9C"
+                <Label Text="Messages are end-to-end encrypted."
+                       TextColor="{DynamicResource Faint}"
                        FontSize="11"
                        HorizontalOptions="Center"
                        Margin="0,32,0,0" />
+
+                <!-- Theme switcher: one dot per theme (built in LoginPage.xaml.cs) -->
+                <HorizontalStackLayout x:Name="ThemeDots" HorizontalOptions="Center" Spacing="10" Margin="0,22,0,0" />
+                <Label x:Name="ThemeNameLabel"
+                       TextColor="{DynamicResource Faint}"
+                       FontSize="11"
+                       HorizontalOptions="Center"
+                       Margin="0,6,0,0" />
 
             </VerticalStackLayout>
         </ScrollView>

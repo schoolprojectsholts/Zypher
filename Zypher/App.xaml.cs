@@ -5,6 +5,7 @@
         public App()
         {
             InitializeComponent();
+            Theme.Load();   // the colors must exist before the first page is created
         }
 
         protected override Window CreateWindow(IActivationState? activationState)

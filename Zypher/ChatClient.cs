@@ -8,7 +8,8 @@ using System.Threading.Tasks;
 
 namespace Zypher
 {
-    // Handles the TCP connection from the MAUI app to the ZypherServer.
+    // Handles the connection from the MAUI app to the ZypherServer, using the Socket class only.
+    // Every message is [4-byte length][UTF-8 text], exactly like on the server (Net.cs).
     //
     // Account actions (CHECK, REGISTER, VERIFY, LOGIN, FORGOT, RESET) are "requests":
     // you send one command and get exactly one reply back (RequestAsync).
@@ -17,11 +18,10 @@ namespace Zypher
     {
         // "127.0.0.1" works when the server runs on the SAME computer as the app.
         // Android emulator: use "10.0.2.2". A real phone: use the server computer's IP address.
-        public string ServerIp { get; set; } = "192.168.1.217";
+        public string ServerIp { get; set; } = "127.0.0.1";
         public int ServerPort { get; set; } = 5000;
 
-        private TcpClient _client;
-        private NetworkStream _stream;
+        private Socket _socket;
 
         private readonly SemaphoreSlim _requestLock = new(1, 1);
         private readonly SemaphoreSlim _writeLock = new(1, 1);
@@ -33,7 +33,7 @@ namespace Zypher
         private Action<string> _chatHandler;
         private readonly Queue<string> _backlog = new();
 
-        public bool IsConnected => _client?.Connected ?? false;
+        public bool IsConnected => _socket?.Connected ?? false;
 
         // Raised when the server closes the connection unexpectedly.
         public event Action Disconnected;
@@ -91,22 +91,11 @@ namespace Zypher
         // Sends any one line that gets no reply (typing and read signals).
         public async Task SendLineAsync(string line)
         {
+            // While the server is down these small signals are skipped (and they must not reach a new,
+            // not-yet-logged-in connection before RESUME does).
+            if (LocalNet.Offline) return;
             await EnsureConnectedAsync();
             await WriteAsync(line);
-        }
-
-        // Sends a photo (already shrunk to a JPEG) to one conversation.
-        public async Task SendImageAsync(int conversationId, byte[] jpeg)
-        {
-            await EnsureConnectedAsync();
-            await WriteAsync("IMG|" + conversationId + "|" + Convert.ToBase64String(jpeg));
-        }
-
-        // Sends a GIF (a GIPHY link chosen in the GIF picker) to one conversation.
-        public async Task SendGifAsync(int conversationId, string url)
-        {
-            await EnsureConnectedAsync();
-            await WriteAsync("GIF|" + conversationId + "|" + url);
         }
 
         // The chat page calls this when it appears. Any lines that arrived earlier are delivered first.
@@ -132,31 +121,34 @@ namespace Zypher
 
         private async Task EnsureConnectedAsync()
         {
-            if (IsConnected && _stream != null) return;
+            if (IsConnected) return;
 
             Disconnect();
 
-            var client = new TcpClient();
-            await client.ConnectAsync(ServerIp, ServerPort);
-            _client = client;
-            _stream = client.GetStream();
+            var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            await socket.ConnectAsync(ServerIp, ServerPort);
+            _socket = socket;
 
-            _ = ListenForMessagesAsync(_stream);
+            _ = ListenForMessagesAsync(socket);
         }
 
         private async Task WriteAsync(string message)
         {
-            NetworkStream stream = _stream;
-            if (stream == null) throw new IOException("Not connected.");
+            Socket socket = _socket;
+            if (socket == null) throw new IOException("Not connected.");
 
-            byte[] messageBytes = Encoding.UTF8.GetBytes(message);
-            byte[] lengthBytes = BitConverter.GetBytes(messageBytes.Length);
+            // Length and text go out as one packet.
+            byte[] text = Encoding.UTF8.GetBytes(message);
+            byte[] packet = new byte[4 + text.Length];
+            BitConverter.GetBytes(text.Length).CopyTo(packet, 0);
+            text.CopyTo(packet, 4);
 
             await _writeLock.WaitAsync();
             try
             {
-                await stream.WriteAsync(lengthBytes, 0, 4);
-                await stream.WriteAsync(messageBytes, 0, messageBytes.Length);
+                int sent = 0;
+                while (sent < packet.Length)
+                    sent += await socket.SendAsync(new ArraySegment<byte>(packet, sent, packet.Length - sent), SocketFlags.None);
             }
             finally
             {
@@ -164,13 +156,13 @@ namespace Zypher
             }
         }
 
-        private async Task ListenForMessagesAsync(NetworkStream stream)
+        private async Task ListenForMessagesAsync(Socket socket)
         {
             try
             {
                 while (true)
                 {
-                    string message = await ReadMessageAsync(stream);
+                    string message = await ReadMessageAsync(socket);
                     if (message == null)
                         break; // server closed the connection
 
@@ -190,8 +182,8 @@ namespace Zypher
                 _pendingReply?.TrySetResult(null);
 
                 // Only report it if this is still the current connection
-                // (a deliberate Disconnect() clears _stream first, so it stays quiet).
-                if (ReferenceEquals(stream, _stream))
+                // (a deliberate Disconnect() clears _socket first, so it stays quiet).
+                if (ReferenceEquals(socket, _socket))
                     Disconnected?.Invoke();
             }
         }
@@ -203,7 +195,12 @@ namespace Zypher
             message.StartsWith("TYP|") || message.StartsWith("SEEN|") || message.StartsWith("DEL|") ||
             message.StartsWith("GONE|") || message.StartsWith("GUPD|") || message.StartsWith("KEYS|") ||
             message.StartsWith("ONCE|") || message.StartsWith("HISTONCE|") || message.StartsWith("VIEWED|") || message.StartsWith("TTL|") ||
-            message.StartsWith("GAME|");
+            message.StartsWith("GAME|") || message.StartsWith("RMD|") ||
+            message.StartsWith("POLL|") || message.StartsWith("HISTPOLL|") || message.StartsWith("PVOTE|");
+
+        // Hands a line to the chat screens as if the server had sent it.
+        // Used in local network mode (LocalNet.cs), when messages come straight from another app.
+        public void InjectLine(string line) => DeliverChatLine(line);
 
         private void DeliverChatLine(string line)
         {
@@ -216,26 +213,27 @@ namespace Zypher
             }
         }
 
-        private static async Task<string> ReadMessageAsync(NetworkStream stream)
+        private static async Task<string> ReadMessageAsync(Socket socket)
         {
             byte[] lengthBuffer = new byte[4];
-            if (!await ReadExactAsync(stream, lengthBuffer, 4)) return null;
+            if (!await ReceiveExactAsync(socket, lengthBuffer, 4)) return null;
 
             int messageLength = BitConverter.ToInt32(lengthBuffer, 0);
             if (messageLength < 0 || messageLength > 8_000_000) return null;
 
             byte[] messageBuffer = new byte[messageLength];
-            if (!await ReadExactAsync(stream, messageBuffer, messageLength)) return null;
+            if (!await ReceiveExactAsync(socket, messageBuffer, messageLength)) return null;
 
             return Encoding.UTF8.GetString(messageBuffer);
         }
 
-        private static async Task<bool> ReadExactAsync(NetworkStream stream, byte[] buffer, int count)
+        // Receive may return fewer bytes than asked for, so keep going. 0 means the server closed the connection.
+        private static async Task<bool> ReceiveExactAsync(Socket socket, byte[] buffer, int count)
         {
             int total = 0;
             while (total < count)
             {
-                int n = await stream.ReadAsync(buffer, total, count - total);
+                int n = await socket.ReceiveAsync(new ArraySegment<byte>(buffer, total, count - total), SocketFlags.None);
                 if (n == 0) return false;
                 total += n;
             }
@@ -244,13 +242,14 @@ namespace Zypher
 
         public void Disconnect()
         {
-            NetworkStream stream = _stream;
-            TcpClient client = _client;
-            _stream = null;
-            _client = null;
+            Socket socket = _socket;
+            _socket = null;
 
-            try { stream?.Close(); } catch { }
-            try { client?.Close(); } catch { }
+            if (socket != null)
+            {
+                try { socket.Shutdown(SocketShutdown.Both); } catch { }
+                try { socket.Close(); } catch { }
+            }
 
             lock (_chatLock)
             {

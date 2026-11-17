@@ -53,7 +53,7 @@ namespace Zypher
                 if (picture.Length > 0) ShowPicture(Convert.FromBase64String(picture));
 
                 string[] names = members.Split(',', StringSplitOptions.RemoveEmptyEntries);
-                MembersTitle.Text = "MEMBERS (" + names.Length + ")";
+                MembersTitle.Text = "Members (" + names.Length + ")";
                 foreach (string username in names)
                     await AddMemberRowAsync(username);
             }
@@ -73,7 +73,7 @@ namespace Zypher
             picture.Children.Add(new Label
             {
                 Text = string.IsNullOrEmpty(info.Display) ? "?" : info.Display.Substring(0, 1).ToUpperInvariant(),
-                TextColor = Colors.White,
+                TextColor = Theme.Text,
                 FontAttributes = FontAttributes.Bold,
                 HorizontalOptions = LayoutOptions.Center,
                 VerticalOptions = LayoutOptions.Center
@@ -94,7 +94,7 @@ namespace Zypher
                 HeightRequest = 40,
                 StrokeThickness = 0,
                 StrokeShape = new Microsoft.Maui.Controls.Shapes.RoundRectangle { CornerRadius = new CornerRadius(20) },
-                BackgroundColor = Color.FromArgb("#1B2A4A"),
+                BackgroundColor = Theme.AvatarTint(username.Length),
                 Content = picture
             };
 
@@ -104,8 +104,8 @@ namespace Zypher
                 VerticalOptions = LayoutOptions.Center,
                 Children =
                 {
-                    new Label { Text = info.Display, TextColor = Colors.White, FontSize = 15, FontAttributes = FontAttributes.Bold },
-                    new Label { Text = "@" + username, TextColor = Color.FromArgb("#9AA8C7"), FontSize = 12 }
+                    new Label { Text = info.Display, TextColor = Theme.Text, FontSize = 15, FontAttributes = FontAttributes.Bold },
+                    new Label { Text = "@" + username, TextColor = Theme.Muted, FontSize = 12 }
                 }
             };
 
