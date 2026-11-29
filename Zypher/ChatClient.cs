@@ -8,70 +8,79 @@ using System.Threading.Tasks;
 
 namespace Zypher
 {
-    // Handles the connection from the MAUI app to the ZypherServer, using the Socket class only.
+    // The connection from the app to the ZypherServer, using the Socket class only.
     // Every message is [4-byte length][UTF-8 text], exactly like on the server (Net.cs).
     //
-    // Account actions (CHECK, REGISTER, VERIFY, LOGIN, FORGOT, RESET) are "requests":
-    // you send one command and get exactly one reply back (RequestAsync).
-    // Chat lines (MSG|..., HIST|..., SYS|..., NEW|...) arrive on their own and are handed to the chat page.
+    // There are two kinds of lines:
+    //   - "Requests": we send one command and get exactly one answer back (RequestAsync).
+    //   - "Chat lines" (MSG|..., HIST|..., TYP|...): they arrive by themselves, whenever the server wants,
+    //     and are handed to the chat screens.
     public class ChatClient
     {
         // "127.0.0.1" works when the server runs on the SAME computer as the app.
-        // Android emulator: use "10.0.2.2". A real phone: use the server computer's IP address.
+        // Android emulator: "10.0.2.2". A real phone: the server computer's IP address.
         public string ServerIp { get; set; } = "127.0.0.1";
         public int ServerPort { get; set; } = 5000;
 
-        private Socket _socket;
+        private Socket socket;
 
-        private readonly SemaphoreSlim _requestLock = new(1, 1);
-        private readonly SemaphoreSlim _writeLock = new(1, 1);
-        private TaskCompletionSource<string> _pendingReply;
+        // Only one request at a time: we must know which answer belongs to which request.
+        // (A SemaphoreSlim with 1 place works like lock, but it can be used around await.)
+        private SemaphoreSlim requestLock = new SemaphoreSlim(1, 1);
 
-        // Chat lines that arrive while no chat page is listening are kept here (e.g. the history
-        // the server sends right after login, before the chat page has opened).
-        private readonly object _chatLock = new();
-        private Action<string> _chatHandler;
-        private readonly Queue<string> _backlog = new();
+        // The answer we are waiting for. TaskCompletionSource = a Task that we finish ourselves:
+        // RequestAsync waits on it, and the listening loop finishes it when the answer arrives.
+        private TaskCompletionSource<string> pendingReply;
 
-        public bool IsConnected => _socket?.Connected ?? false;
+        // Chat lines that arrive while no chat screen is listening are kept in this queue
+        // and handed over as soon as a screen starts listening.
+        private object chatLock = new object();
+        private Action<string> chatHandler;     // the method that gets each chat line
+        private Queue<string> backlog = new Queue<string>();
+
+        public bool IsConnected
+        {
+            get { return socket != null && socket.Connected; }
+        }
 
         // Raised when the server closes the connection unexpectedly.
         public event Action Disconnected;
 
-        // ---------- Requests (account commands) ----------
+        // =================== REQUESTS ===================
 
-        // Sends one command, waits for the server's single reply, and returns it.
+        // Sends one command, waits for the server's answer, and returns it.
         // Throws if the server can't be reached or doesn't answer in 15 seconds.
         public async Task<string> RequestAsync(string command)
         {
-            await _requestLock.WaitAsync();
+            await requestLock.WaitAsync();
             try
             {
                 await EnsureConnectedAsync();
 
-                var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _pendingReply = tcs;
+                TaskCompletionSource<string> reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                pendingReply = reply;
 
-                await WriteAsync(command);
+                Write(command);
 
-                var finished = await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromSeconds(15)));
-                if (finished != tcs.Task)
+                // Wait for whichever comes first: the answer, or 15 seconds.
+                Task timer = Task.Delay(15000);
+                Task first = await Task.WhenAny(reply.Task, timer);
+                if (first == timer)
                     throw new TimeoutException("The server did not respond.");
 
-                string reply = tcs.Task.Result;
-                if (reply == null)
+                string answer = reply.Task.Result;
+                if (answer == null)
                     throw new IOException("Connection to the server was lost.");
-
-                return reply;
+                return answer;
             }
             finally
             {
-                _pendingReply = null;
-                _requestLock.Release();
+                pendingReply = null;
+                requestLock.Release();
             }
         }
 
-        // Turns "ERR|Some reason" into "Some reason" for showing to the user.
+        // Turns "ERR|Some reason" into "Some reason", for showing to the user.
         public static string ErrorText(string reply)
         {
             if (reply != null && reply.StartsWith("ERR|"))
@@ -79,181 +88,220 @@ namespace Zypher
             return "Unexpected response from the server.";
         }
 
-        // ---------- Chat ----------
+        // =================== LINES WITHOUT AN ANSWER ===================
 
-        // Sends a message to one conversation (a 1-to-1 chat or a group).
+        // Sends a message to one chat.
         public async Task SendChatAsync(int conversationId, string text)
         {
             await EnsureConnectedAsync();
-            await WriteAsync("MSG|" + conversationId + "|" + text);
+            Write("MSG|" + conversationId + "|" + text);
         }
 
-        // Sends any one line that gets no reply (typing and read signals).
+        // Sends a line that gets no answer (typing, read, drawing...).
         public async Task SendLineAsync(string line)
         {
-            // While the server is down these small signals are skipped (and they must not reach a new,
-            // not-yet-logged-in connection before RESUME does).
-            if (LocalNet.Offline) return;
+            // While the server is down these small signals are skipped
+            // (and they must not reach a new, not-yet-logged-in connection before RESUME does).
+            if (LocalNet.Offline)
+                return;
             await EnsureConnectedAsync();
-            await WriteAsync(line);
+            Write(line);
         }
 
-        // The chat page calls this when it appears. Any lines that arrived earlier are delivered first.
+        // The chat screen calls this when it appears. Lines that arrived earlier are delivered first.
         public void AttachChatHandler(Action<string> handler)
         {
-            lock (_chatLock)
+            lock (chatLock)
             {
-                while (_backlog.Count > 0)
-                    handler(_backlog.Dequeue());
-                _chatHandler = handler;
+                while (backlog.Count > 0)
+                    handler(backlog.Dequeue());
+                chatHandler = handler;
             }
         }
 
         public void DetachChatHandler()
         {
-            lock (_chatLock)
+            lock (chatLock)
             {
-                _chatHandler = null;
+                chatHandler = null;
             }
         }
 
-        // ---------- Connection ----------
+        // Hands a line to the chat screens as if the server had sent it.
+        // Used in local network mode (LocalNet.cs), when messages come straight from another app.
+        public void InjectLine(string line)
+        {
+            DeliverChatLine(line);
+        }
+
+        private void DeliverChatLine(string line)
+        {
+            lock (chatLock)
+            {
+                if (chatHandler == null)
+                    backlog.Enqueue(line);
+                else
+                    chatHandler(line);
+            }
+        }
+
+        // =================== THE CONNECTION ===================
 
         private async Task EnsureConnectedAsync()
         {
-            if (IsConnected) return;
+            if (IsConnected)
+                return;
 
             Disconnect();
 
-            var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            await socket.ConnectAsync(ServerIp, ServerPort);
-            _socket = socket;
+            Socket newSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            await newSocket.ConnectAsync(ServerIp, ServerPort);
+            socket = newSocket;
 
-            _ = ListenForMessagesAsync(socket);
+            Task listening = ListenForMessagesAsync(newSocket);   // runs in the background
         }
 
-        private async Task WriteAsync(string message)
+        // Sends one message: the length and the text together.
+        // lock: two parts of the app sending at the same moment can't mix their bytes together.
+        private void Write(string message)
         {
-            Socket socket = _socket;
-            if (socket == null) throw new IOException("Not connected.");
+            Socket current = socket;
+            if (current == null)
+                throw new IOException("Not connected.");
 
-            // Length and text go out as one packet.
             byte[] text = Encoding.UTF8.GetBytes(message);
+            byte[] length = BitConverter.GetBytes(text.Length);
             byte[] packet = new byte[4 + text.Length];
-            BitConverter.GetBytes(text.Length).CopyTo(packet, 0);
-            text.CopyTo(packet, 4);
+            Array.Copy(length, 0, packet, 0, 4);
+            Array.Copy(text, 0, packet, 4, text.Length);
 
-            await _writeLock.WaitAsync();
-            try
+            lock (current)
             {
                 int sent = 0;
                 while (sent < packet.Length)
-                    sent += await socket.SendAsync(new ArraySegment<byte>(packet, sent, packet.Length - sent), SocketFlags.None);
-            }
-            finally
-            {
-                _writeLock.Release();
+                    sent = sent + current.Send(packet, sent, packet.Length - sent, SocketFlags.None);
             }
         }
 
-        private async Task ListenForMessagesAsync(Socket socket)
+        // Runs for as long as the connection is open: reads every line the server sends.
+        private async Task ListenForMessagesAsync(Socket mySocket)
         {
             try
             {
                 while (true)
                 {
-                    string message = await ReadMessageAsync(socket);
+                    string message = await ReadMessageAsync(mySocket);
                     if (message == null)
-                        break; // server closed the connection
+                        break;   // the server closed the connection
 
                     if (IsChatLine(message))
+                    {
                         DeliverChatLine(message);
+                    }
                     else
-                        _pendingReply?.TrySetResult(message);
+                    {
+                        // It is the answer to the request that is waiting.
+                        TaskCompletionSource<string> waiting = pendingReply;
+                        if (waiting != null)
+                            waiting.TrySetResult(message);
+                    }
                 }
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"[ChatClient] Listen error: {ex.Message}");
+                System.Diagnostics.Debug.WriteLine("[ChatClient] Listen error: " + ex.Message);
             }
             finally
             {
-                // Wake up any request that is still waiting.
-                _pendingReply?.TrySetResult(null);
+                // Wake up a request that is still waiting (null = "the connection was lost").
+                TaskCompletionSource<string> waiting = pendingReply;
+                if (waiting != null)
+                    waiting.TrySetResult(null);
 
                 // Only report it if this is still the current connection
-                // (a deliberate Disconnect() clears _socket first, so it stays quiet).
-                if (ReferenceEquals(socket, _socket))
-                    Disconnected?.Invoke();
+                // (Disconnect() clears 'socket' first, so a planned disconnect stays quiet).
+                if (mySocket == socket && Disconnected != null)
+                    Disconnected();
             }
         }
 
-        private static bool IsChatLine(string message) =>
-            message.StartsWith("MSG|") || message.StartsWith("HIST|") || message.StartsWith("SYS|") || message.StartsWith("NEW|") ||
-            message.StartsWith("IMG|") || message.StartsWith("HISTIMG|") ||
-            message.StartsWith("GIF|") || message.StartsWith("HISTGIF|") ||
-            message.StartsWith("TYP|") || message.StartsWith("SEEN|") || message.StartsWith("DEL|") ||
-            message.StartsWith("GONE|") || message.StartsWith("GUPD|") || message.StartsWith("KEYS|") ||
-            message.StartsWith("ONCE|") || message.StartsWith("HISTONCE|") || message.StartsWith("VIEWED|") || message.StartsWith("TTL|") ||
-            message.StartsWith("GAME|") || message.StartsWith("RMD|") ||
-            message.StartsWith("POLL|") || message.StartsWith("HISTPOLL|") || message.StartsWith("PVOTE|");
-
-        // Hands a line to the chat screens as if the server had sent it.
-        // Used in local network mode (LocalNet.cs), when messages come straight from another app.
-        public void InjectLine(string line) => DeliverChatLine(line);
-
-        private void DeliverChatLine(string line)
+        // The lines that start with these words are chat lines. Every other line is an answer to a request.
+        private static string[] ChatLineStarts =
         {
-            lock (_chatLock)
+            "MSG|", "HIST|", "SYS|", "NEW|", "IMG|", "HISTIMG|", "GIF|", "HISTGIF|",
+            "TYP|", "SEEN|", "DEL|", "GONE|", "GUPD|", "KEYS|", "ONCE|", "HISTONCE|",
+            "VIEWED|", "TTL|", "DRAW|", "RMD|", "POLL|", "HISTPOLL|", "PVOTE|"
+        };
+
+        private static bool IsChatLine(string message)
+        {
+            foreach (string start in ChatLineStarts)
             {
-                if (_chatHandler == null)
-                    _backlog.Enqueue(line);
-                else
-                    _chatHandler(line);
+                if (message.StartsWith(start))
+                    return true;
             }
+            return false;
         }
 
-        private static async Task<string> ReadMessageAsync(Socket socket)
+        // Reads one whole message: 4 bytes of length, then the text. null = the connection closed.
+        private static async Task<string> ReadMessageAsync(Socket from)
         {
             byte[] lengthBuffer = new byte[4];
-            if (!await ReceiveExactAsync(socket, lengthBuffer, 4)) return null;
+            if (!await ReceiveExactAsync(from, lengthBuffer, 4))
+                return null;
 
             int messageLength = BitConverter.ToInt32(lengthBuffer, 0);
-            if (messageLength < 0 || messageLength > 8_000_000) return null;
+            if (messageLength < 0 || messageLength > 8000000)
+                return null;
 
             byte[] messageBuffer = new byte[messageLength];
-            if (!await ReceiveExactAsync(socket, messageBuffer, messageLength)) return null;
+            if (!await ReceiveExactAsync(from, messageBuffer, messageLength))
+                return null;
 
             return Encoding.UTF8.GetString(messageBuffer);
         }
 
-        // Receive may return fewer bytes than asked for, so keep going. 0 means the server closed the connection.
-        private static async Task<bool> ReceiveExactAsync(Socket socket, byte[] buffer, int count)
+        // ReceiveAsync may give fewer bytes than asked for, so keep going. 0 means the server closed the connection.
+        private static async Task<bool> ReceiveExactAsync(Socket from, byte[] buffer, int count)
         {
             int total = 0;
             while (total < count)
             {
-                int n = await socket.ReceiveAsync(new ArraySegment<byte>(buffer, total, count - total), SocketFlags.None);
-                if (n == 0) return false;
-                total += n;
+                ArraySegment<byte> freePart = new ArraySegment<byte>(buffer, total, count - total);
+                int received = await from.ReceiveAsync(freePart, SocketFlags.None);
+                if (received == 0)
+                    return false;
+                total = total + received;
             }
             return true;
         }
 
         public void Disconnect()
         {
-            Socket socket = _socket;
-            _socket = null;
+            Socket old = socket;
+            socket = null;
 
-            if (socket != null)
+            if (old != null)
             {
-                try { socket.Shutdown(SocketShutdown.Both); } catch { }
-                try { socket.Close(); } catch { }
+                try
+                {
+                    old.Shutdown(SocketShutdown.Both);
+                }
+                catch
+                {
+                }
+                try
+                {
+                    old.Close();
+                }
+                catch
+                {
+                }
             }
 
-            lock (_chatLock)
+            lock (chatLock)
             {
-                _backlog.Clear();
+                backlog.Clear();
             }
         }
     }

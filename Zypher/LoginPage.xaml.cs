@@ -9,22 +9,22 @@ namespace Zypher
 {
     public partial class LoginPage : ContentPage
     {
-        private bool _isPasswordHidden = true;
+        private bool isPasswordHidden = true;
 
         public LoginPage()
         {
             InitializeComponent();
 
-            // Google sign-in uses a loopback socket + the system browser, which is set up for Windows.
+            // Google sign-in opens the browser and waits on 127.0.0.1, which is set up for Windows only.
             GoogleButton.IsVisible = DeviceInfo.Platform == DevicePlatform.WinUI;
         }
 
         protected override void OnAppearing()
         {
             base.OnAppearing();
-            // Coming back from the chat (log out) or from sign up: start with a clean password box.
-            PasswordEntry.Text = string.Empty;
-            BuildThemeDots();   // the theme may have been changed on the profile page before logging out
+            // Coming back after logging out or from sign up: start with an empty password box.
+            PasswordEntry.Text = "";
+            BuildThemeDots();   // the theme may have been changed on the profile page
             HideError();
         }
 
@@ -32,49 +32,40 @@ namespace Zypher
         {
             HideError();
 
-            string username = UsernameEntry.Text?.Trim();
-            string password = PasswordEntry.Text;
-
-            if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(password))
+            string username = Input.TextOf(UsernameEntry);
+            string password = Input.RawTextOf(PasswordEntry);
+            if (username == "" || password.Trim() == "")
             {
                 ShowError("Please enter both username and password.");
                 return;
             }
 
-            // Hash immediately - the raw password never gets stored anywhere.
+            // Hash it right away: the password itself is never sent or saved anywhere.
             string passwordHash = CryptoHelper.HashPassword(password);
-            password = string.Empty;
 
             SetLoading(true);
-
             try
             {
                 // Step 1: does this user exist?
-                string exists = await UserSession.Connection.RequestAsync($"CHECK|{username}");
-
+                string exists = await UserSession.Connection.RequestAsync("CHECK|" + username);
                 if (exists != "EXISTS")
                 {
                     SetLoading(false);
-                    bool signUp = await DisplayAlert(
-                        "Account not found",
-                        $"There is no account named \"{username}\". Would you like to create one?",
+                    bool signUp = await DisplayAlert("Account not found",
+                        "There is no account named \"" + username + "\". Would you like to create one?",
                         "Sign up", "Cancel");
-
                     if (signUp)
                         await Navigation.PushAsync(new RegisterPage(username));
                     return;
                 }
 
                 // Step 2: log in.
-                string reply = await UserSession.Connection.RequestAsync($"LOGIN|{username}|{passwordHash}");
-
+                string reply = await UserSession.Connection.RequestAsync("LOGIN|" + username + "|" + passwordHash);
                 if (reply == "OK")
                 {
                     UserSession.Username = username;
                     UserSession.PasswordHash = passwordHash;
-                    await ChatCrypto.EnsureIdentityAsync();
-                    await UserSession.AfterLoginAsync();   // makes this device's encryption key (first login) and shares the public half
-                    await Navigation.PushAsync(new HomePage());
+                    await OpenHomeAsync();
                 }
                 else
                 {
@@ -89,51 +80,6 @@ namespace Zypher
             finally
             {
                 SetLoading(false);
-            }
-        }
-
-        // ---------- theme dots ----------
-
-        // Each dot shows a theme's background with its accent color in the middle. Tap one to switch.
-        private void BuildThemeDots()
-        {
-            ThemeDots.Children.Clear();
-            foreach (Theme.Option option in Theme.All)
-            {
-                string id = option.Id;
-                bool current = id == Theme.Current;
-
-                var dot = new Border
-                {
-                    WidthRequest = 28,
-                    HeightRequest = 28,
-                    BackgroundColor = Theme.Preview(id, "Bg"),
-                    Stroke = new SolidColorBrush(current ? Theme.Text : Theme.Line),
-                    StrokeThickness = current ? 2 : 1,
-                    StrokeShape = new RoundRectangle { CornerRadius = new CornerRadius(14) },
-                    Content = new Border
-                    {
-                        WidthRequest = 12,
-                        HeightRequest = 12,
-                        BackgroundColor = Theme.Preview(id, "Accent"),
-                        StrokeThickness = 0,
-                        StrokeShape = new RoundRectangle { CornerRadius = new CornerRadius(6) },
-                        HorizontalOptions = LayoutOptions.Center,
-                        VerticalOptions = LayoutOptions.Center
-                    }
-                };
-                SemanticProperties.SetDescription(dot, option.Name + " theme");
-
-                var tap = new TapGestureRecognizer();
-                tap.Tapped += (s, e) =>
-                {
-                    Theme.Apply(id);
-                    BuildThemeDots();
-                };
-                dot.GestureRecognizers.Add(tap);
-                ThemeDots.Children.Add(dot);
-
-                if (current) ThemeNameLabel.Text = option.Name;
             }
         }
 
@@ -141,18 +87,14 @@ namespace Zypher
         {
             HideError();
             SetLoading(true);
-
             try
             {
                 string reply = await GoogleSignIn.SignInAsync();
-
                 if (reply.StartsWith("OK|"))
                 {
                     UserSession.Username = reply.Substring(3);   // the server tells us our username
                     UserSession.PasswordHash = null;             // no password was typed
-                    await ChatCrypto.EnsureIdentityAsync();
-                    await UserSession.AfterLoginAsync();
-                    await Navigation.PushAsync(new HomePage());
+                    await OpenHomeAsync();
                 }
                 else
                 {
@@ -170,21 +112,93 @@ namespace Zypher
             }
         }
 
+        // After any successful login: make sure this device has its encryption keys, then open the app.
+        private async Task OpenHomeAsync()
+        {
+            await ChatCrypto.EnsureIdentityAsync();   // the first time: creates this device's key pair
+            await UserSession.AfterLoginAsync();
+            await Navigation.PushAsync(new HomePage());
+        }
+
+        // =================== THE THEME DOTS ===================
+
+        // Each dot shows a theme's background with its accent color in the middle. Tap one to switch.
+        private void BuildThemeDots()
+        {
+            ThemeDots.Children.Clear();
+            foreach (ThemeOption option in Theme.All)
+            {
+                Border dot = MakeThemeDot(option.Id);
+                SemanticProperties.SetDescription(dot, option.Name + " theme");
+                ThemeDots.Children.Add(dot);
+
+                if (option.Id == Theme.Current)
+                    ThemeNameLabel.Text = option.Name;
+            }
+        }
+
+        private Border MakeThemeDot(string id)
+        {
+            bool current = id == Theme.Current;
+
+            Border middle = new Border();
+            middle.WidthRequest = 12;
+            middle.HeightRequest = 12;
+            middle.BackgroundColor = Theme.Preview(id, "Accent");
+            middle.StrokeThickness = 0;
+            middle.StrokeShape = new RoundRectangle { CornerRadius = new CornerRadius(6) };
+            middle.HorizontalOptions = LayoutOptions.Center;
+            middle.VerticalOptions = LayoutOptions.Center;
+
+            Border dot = new Border();
+            dot.WidthRequest = 28;
+            dot.HeightRequest = 28;
+            dot.BackgroundColor = Theme.Preview(id, "Bg");
+            dot.StrokeShape = new RoundRectangle { CornerRadius = new CornerRadius(14) };
+            dot.Content = middle;
+            if (current)
+            {
+                dot.Stroke = new SolidColorBrush(Theme.Text);
+                dot.StrokeThickness = 2;
+            }
+            else
+            {
+                dot.Stroke = new SolidColorBrush(Theme.Line);
+                dot.StrokeThickness = 1;
+            }
+
+            // The dot remembers its theme in ClassId, so one method can handle the tap of every dot.
+            dot.ClassId = id;
+            TapGestureRecognizer tap = new TapGestureRecognizer();
+            tap.Tapped += OnThemeDotTapped;
+            dot.GestureRecognizers.Add(tap);
+            return dot;
+        }
+
+        private void OnThemeDotTapped(object sender, TappedEventArgs e)
+        {
+            Border dot = (Border)sender;
+            Theme.Apply(dot.ClassId);
+            BuildThemeDots();
+        }
+
+        // =================== SMALL THINGS ===================
+
         private void OnTogglePasswordClicked(object sender, EventArgs e)
         {
-            _isPasswordHidden = !_isPasswordHidden;
-            PasswordEntry.IsPassword = _isPasswordHidden;
-            EyeSlash.IsVisible = !_isPasswordHidden;
+            isPasswordHidden = !isPasswordHidden;
+            PasswordEntry.IsPassword = isPasswordHidden;
+            EyeSlash.IsVisible = !isPasswordHidden;
         }
 
         private async void OnForgotPasswordTapped(object sender, EventArgs e)
         {
-            await Navigation.PushAsync(new ForgotPasswordPage(UsernameEntry.Text?.Trim() ?? ""));
+            await Navigation.PushAsync(new ForgotPasswordPage(Input.TextOf(UsernameEntry)));
         }
 
         private async void OnSignUpTapped(object sender, EventArgs e)
         {
-            await Navigation.PushAsync(new RegisterPage(UsernameEntry.Text?.Trim() ?? ""));
+            await Navigation.PushAsync(new RegisterPage(Input.TextOf(UsernameEntry)));
         }
 
         private void ShowError(string message)
@@ -196,7 +210,7 @@ namespace Zypher
         private void HideError()
         {
             ErrorLabel.IsVisible = false;
-            ErrorLabel.Text = string.Empty;
+            ErrorLabel.Text = "";
         }
 
         private void SetLoading(bool isLoading)
@@ -205,7 +219,10 @@ namespace Zypher
             LoadingIndicator.IsRunning = isLoading;
             LoginButton.IsEnabled = !isLoading;
             GoogleButton.IsEnabled = !isLoading;
-            LoginButton.Text = isLoading ? "" : "Log in";
+            if (isLoading)
+                LoginButton.Text = "";
+            else
+                LoginButton.Text = "Log in";
         }
     }
 }

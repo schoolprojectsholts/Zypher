@@ -1,35 +1,35 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
+using System;
 using System.Threading.Tasks;
 
 namespace Zypher
 {
-    // Holds information about the currently logged-in user for the duration
-    // of the app session. Other pages can read this after a successful login.
-    // Note: we never store the raw password - only its hash.
+    // Information about the logged-in user, for as long as the app is open.
+    // Every page can read it after the login. We never keep the password itself - only its hash.
     public static class UserSession
     {
-        public static string? Username { get; set; }
-        public static string? PasswordHash { get; set; }
+        public static string Username { get; set; }
+        public static string PasswordHash { get; set; }
 
         // Lets the app log in again by itself after the server restarts (see Sessions.cs on the server).
         // Kept only in memory: closing the app or logging out forgets it.
-        public static string? SessionToken { get; set; }
+        public static string SessionToken { get; set; }
 
-        // Shared connection to the server, available to any page once logged in.
+        // The one connection to the server, used by every page.
         public static ChatClient Connection { get; } = new ChatClient();
 
-        public static bool IsLoggedIn => !string.IsNullOrEmpty(Username);
+        public static bool IsLoggedIn
+        {
+            get { return !string.IsNullOrEmpty(Username); }
+        }
 
-        // Called once right after a successful login (password or Google).
+        // Called once, right after a successful login (password or Google).
         public static async Task AfterLoginAsync()
         {
             try
             {
                 string reply = await Connection.RequestAsync("SESSION");
-                if (reply.StartsWith("SESSION|")) SessionToken = reply.Substring("SESSION|".Length);
+                if (reply.StartsWith("SESSION|"))
+                    SessionToken = reply.Substring(8);
             }
             catch (Exception ex)
             {
@@ -48,4 +48,3 @@ namespace Zypher
         }
     }
 }
-

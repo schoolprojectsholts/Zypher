@@ -1,5 +1,4 @@
-using System;
-using System.Linq;
+﻿using System;
 using Microsoft.Maui.Controls;
 
 namespace Zypher
@@ -7,9 +6,9 @@ namespace Zypher
     public partial class ForgotPasswordPage : ContentPage
     {
         // What the user typed in step 1 (username or email); needed again in step 2.
-        private string _identifier = "";
+        private string identifier = "";
 
-        public ForgotPasswordPage(string prefillUsername = "")
+        public ForgotPasswordPage(string prefillUsername)
         {
             InitializeComponent();
             IdentifierEntry.Text = prefillUsername;
@@ -20,8 +19,8 @@ namespace Zypher
         {
             HideError();
 
-            string identifier = IdentifierEntry.Text?.Trim() ?? "";
-            if (identifier.Length == 0)
+            string typed = Input.TextOf(IdentifierEntry);
+            if (typed.Length == 0)
             {
                 ShowError("Please enter your username or email.");
                 return;
@@ -31,11 +30,11 @@ namespace Zypher
             SendCodeButton.Text = "Sending…";
             try
             {
-                string reply = await UserSession.Connection.RequestAsync($"FORGOT|{identifier}");
+                string reply = await UserSession.Connection.RequestAsync("FORGOT|" + typed);
 
                 if (reply == "CODE_SENT")
                 {
-                    _identifier = identifier;
+                    identifier = typed;
                     Step1Panel.IsVisible = false;
                     Step2Panel.IsVisible = true;
                     InfoLabel.Text = "If an account exists, we sent a 6-digit code to its email.\nEnter it below with your new password.";
@@ -62,16 +61,16 @@ namespace Zypher
         {
             HideError();
 
-            string code = CodeEntry.Text?.Trim() ?? "";
-            string password = NewPasswordEntry.Text ?? "";
-            string confirm = ConfirmEntry.Text ?? "";
+            string code = Input.TextOf(CodeEntry);
+            string password = Input.RawTextOf(NewPasswordEntry);
+            string confirm = Input.RawTextOf(ConfirmEntry);
 
             if (code.Length != 6)
             {
                 ShowError("Please enter the 6-digit code.");
                 return;
             }
-            if (password.Length < 8 || !password.Any(char.IsLetter) || !password.Any(char.IsDigit))
+            if (!Input.IsStrongPassword(password))
             {
                 ShowError("Password must be at least 8 characters and include letters and numbers.");
                 return;
@@ -88,7 +87,7 @@ namespace Zypher
             ResetButton.Text = "Resetting…";
             try
             {
-                string reply = await UserSession.Connection.RequestAsync($"RESET|{_identifier}|{code}|{newHash}");
+                string reply = await UserSession.Connection.RequestAsync("RESET|" + identifier + "|" + code + "|" + newHash);
 
                 if (reply == "OK")
                 {

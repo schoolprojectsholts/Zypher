@@ -1,9 +1,9 @@
-﻿using System;
+using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Graphics;
-using Color = Microsoft.Maui.Graphics.Color;
 
 namespace Zypher
 {
@@ -12,183 +12,265 @@ namespace Zypher
     //     +---------------------+------------------------------------------+
     //     |  your profile       |                                          |
     //     |  new chat / group   |        the open chat (right side):       |
-    //     |---------------------|        messages, photos, polls, ink      |
+    //     |---------------------|        messages, photos, polls, drawing  |
     //     |  your chats         |                                          |
     //     +---------------------+------------------------------------------+
     //
-    // The left panel is the ChatListPage, the right panel is a ChatPage (one is made for each chat you open).
+    // The left panel is the ChatListPage, the right panel is a ChatPage (a new one for each chat you open).
     // In a narrow window (a phone) only one panel is shown at a time: the list, or the open chat with a back arrow.
     //
-    // This page is also the ONLY one that listens to the server's pushed lines, and hands each line to both panels.
+    // This page is also the ONLY one that listens to the lines the server sends by itself,
+    // and it hands each line to both panels.
     public class HomePage : ContentPage
     {
-        private const double WideAt = 760;          // window width from which both panels are shown
+        private const double WideAt = 760;          // the window width from which both panels are shown
         private const double SidebarWidth = 340;
 
-        private readonly Grid _root = new Grid();
-        private readonly ChatListPage _list;
-        private readonly Grid _right = new Grid();
-        private readonly View _empty;
-        private ChatPage _chat;                      // the chat that is open on the right (null = none)
-        private int _chatId = -1;
+        private Grid root = new Grid();
+        private ChatListPage list;
+        private Grid right = new Grid();
+        private View empty;
+        private ChatPage chat;                      // the chat that is open on the right (null = none)
+        private int chatId = -1;
 
         // A thin bar at the top that appears while the server is offline (local network mode).
-        private readonly Border _banner = new Border { IsVisible = false, StrokeThickness = 0, Padding = new Thickness(14, 8) };
-        private readonly Label _bannerText = new Label { FontSize = 13, HorizontalTextAlignment = TextAlignment.Center };
-        private int _bannerVersion;
+        private Border banner = new Border();
+        private Label bannerText = new Label();
+        private int bannerVersion;   // goes up every time the bar shows something new (so an old timer won't hide a new text)
 
         public HomePage()
         {
-            // DynamicResource: these follow the theme by themselves when it changes.
+            // SetDynamicResource: these follow the theme by themselves when it changes.
             this.SetDynamicResource(BackgroundColorProperty, "Bg");
-            _right.SetDynamicResource(BackgroundColorProperty, "Bg");
+            right.SetDynamicResource(BackgroundColorProperty, "Bg");
             NavigationPage.SetHasNavigationBar(this, false);
             NavigationPage.SetHasBackButton(this, false);
             AppNav.Page = this;
 
-            _root.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(SidebarWidth)));
-            _root.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+            root.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(SidebarWidth)));
+            root.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
 
-            _list = new ChatListPage();
-            _list.ChatChosen += OnChatChosen;
-            _list.LogoutRequested += OnLogout;
-            _list.ChatDeleted += id => { if (_chatId == id) CloseChat(clearSelection: true); };
+            list = new ChatListPage();
+            list.ChatChosen += OnChatChosen;
+            list.LogoutRequested += OnLogout;
+            list.ChatDeleted += OnChatDeleted;
 
-            _empty = BuildEmptyState();
+            empty = BuildEmptyState();
 
             // A thin line between the two panels.
-            var divider = new BoxView { WidthRequest = 1, HorizontalOptions = LayoutOptions.Start };
+            BoxView divider = new BoxView();
+            divider.WidthRequest = 1;
+            divider.HorizontalOptions = LayoutOptions.Start;
             divider.SetDynamicResource(BoxView.ColorProperty, "Line");
-            _right.Children.Add(divider);
-            _right.Children.Add(_empty);
+            right.Children.Add(divider);
+            right.Children.Add(empty);
 
-            _root.Add(_list, 0, 0);
-            _root.Add(_right, 1, 0);
+            root.Add(list, 0, 0);
+            root.Add(right, 1, 0);
 
-            _banner.SetDynamicResource(VisualElement.BackgroundColorProperty, "Accent");
-            _bannerText.SetDynamicResource(Label.TextColorProperty, "OnAccent");
-            _banner.Content = _bannerText;
+            // The offline bar.
+            banner.IsVisible = false;
+            banner.StrokeThickness = 0;
+            banner.Padding = new Thickness(14, 8);
+            banner.SetDynamicResource(VisualElement.BackgroundColorProperty, "Accent");
+            bannerText.FontSize = 13;
+            bannerText.HorizontalTextAlignment = TextAlignment.Center;
+            bannerText.SetDynamicResource(Label.TextColorProperty, "OnAccent");
+            banner.Content = bannerText;
+            TapGestureRecognizer bannerTap = new TapGestureRecognizer();
+            bannerTap.Tapped += OnBannerTapped;
+            banner.GestureRecognizers.Add(bannerTap);
 
-            var page = new Grid();
+            Grid page = new Grid();
             page.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
             page.RowDefinitions.Add(new RowDefinition(GridLength.Star));
-            page.Add(_banner, 0, 0);
-            page.Add(_root, 0, 1);
+            page.Add(banner, 0, 0);
+            page.Add(root, 0, 1);
             Content = page;
 
-            SizeChanged += (s, e) => ApplyLayout();
+            SizeChanged += OnSizeChanged;
 
             LocalNet.StateChanged += OnNetworkStateChanged;
             LocalNet.BackOnline += OnBackOnline;
             LocalNet.MustLogInAgain += OnMustLogInAgain;
         }
 
-        // ---------- server offline / back online ----------
+        private void OnSizeChanged(object sender, EventArgs e)
+        {
+            ApplyLayout();
+        }
+
+        private void OnChatDeleted(int id)
+        {
+            if (chatId == id)
+                CloseChat(true);
+        }
+
+        // =================== SERVER OFFLINE / BACK ONLINE ===================
+        // LocalNet raises these events on a background thread. Screens may only be changed on the
+        // "main thread", so each event asks MainThread to run the real work there.
 
         private void OnNetworkStateChanged()
         {
-            MainThread.BeginInvokeOnMainThread(() =>
-            {
-                if (!LocalNet.Offline) return;   // "back online" is shown by OnBackOnline
-                int n = LocalNet.NearbyCount;
-                _bannerVersion++;
-                _bannerText.Text = "Server offline  ·  chatting over this Wi-Fi  ·  " +
-                                   (n == 0 ? "looking for people nearby..." : n == 1 ? "1 person nearby" : n + " people nearby");
-                _banner.IsVisible = true;
-            });
+            MainThread.BeginInvokeOnMainThread(ShowOfflineBanner);
+        }
+
+        private void ShowOfflineBanner()
+        {
+            if (!LocalNet.Offline)
+                return;   // "back online" is shown by OnBackOnline
+
+            int n = LocalNet.NearbyCount;
+            string people;
+            if (n == 0)
+                people = "looking for people nearby...";
+            else if (n == 1)
+                people = "1 person nearby";
+            else
+                people = n + " people nearby";
+
+            bannerVersion++;
+            bannerText.Text = "Server offline  ·  chatting over this Wi-Fi  ·  " + people + "  ·  tap here to connect by IP";
+            banner.IsVisible = true;
+        }
+
+        private async void OnBannerTapped(object sender, TappedEventArgs e)
+        {
+            await OnBannerTappedAsync();
+        }
+
+        // Tapping the offline bar: this computer's address, who is connected, and "Connect by IP".
+        private async Task OnBannerTappedAsync()
+        {
+            if (!LocalNet.Offline)
+                return;
+
+            List<SheetItem> items = new List<SheetItem>();
+            items.Add(new SheetItem("Connect by IP...", SheetIcon.Wifi, false, "This computer: " + LocalNet.MyAddressText));
+            foreach (string name in LocalNet.NearbyNames())
+                items.Add(new SheetItem(name, SheetIcon.Person, false, "Connected"));
+
+            int pick = await Sheet.ShowAsync("Local network mode", items);
+            if (pick != 0)
+                return;
+
+            string typed = await Sheet.AskAsync("Connect by IP",
+                "Type the address shown on the other computer (tap the bar at the top there to see it).",
+                "Connect", "192.168.1.23", 30);
+            if (string.IsNullOrWhiteSpace(typed))
+                return;
+
+            bannerVersion++;
+            int version = bannerVersion;
+            bannerText.Text = "Connecting to " + typed.Trim() + "...";
+            string result = await LocalNet.ConnectByIpAsync(typed);
+
+            if (version != bannerVersion)
+                return;   // something newer is on the bar already
+            bannerText.Text = result;
+            await Task.Delay(5000);
+            if (version == bannerVersion)
+                ShowOfflineBanner();
         }
 
         private void OnBackOnline()
         {
-            MainThread.BeginInvokeOnMainThread(async () =>
-            {
-                int version = ++_bannerVersion;
-                _bannerText.Text = "Back online  ·  messages sent while offline were saved on the server";
-                _banner.IsVisible = true;
+            MainThread.BeginInvokeOnMainThread(ShowBackOnline);
+        }
 
-                await _list.RefreshAsync();
-                if (_chat != null) await _chat.ReloadAsync();
+        private async void ShowBackOnline()
+        {
+            bannerVersion++;
+            int version = bannerVersion;
+            bannerText.Text = "Back online  ·  messages sent while offline were saved on the server";
+            banner.IsVisible = true;
 
-                await Task.Delay(4000);
-                if (version == _bannerVersion) _banner.IsVisible = false;
-            });
+            await list.RefreshAsync();
+            if (chat != null)
+                await chat.ReloadAsync();
+
+            await Task.Delay(4000);
+            if (version == bannerVersion)
+                banner.IsVisible = false;
         }
 
         private void OnMustLogInAgain()
         {
-            MainThread.BeginInvokeOnMainThread(() =>
-            {
-                _bannerVersion++;
-                _bannerText.Text = "The server is back, but it needs you to log in again (log out, then log in).";
-                _banner.IsVisible = true;
-            });
+            MainThread.BeginInvokeOnMainThread(ShowLogInAgain);
         }
 
-        // ---------- reminders ----------
+        private void ShowLogInAgain()
+        {
+            bannerVersion++;
+            bannerText.Text = "The server is back, but it needs you to log in again (log out, then log in).";
+            banner.IsVisible = true;
+        }
+
+        // =================== REMINDERS ===================
 
         // RMD|chat|id|createdBy|ENC1:...   A reminder is due: unlock its text with the chat key and show it.
         private async Task ShowReminderAsync(string line)
         {
             string[] f = line.Split('|', 5);
-            if (f.Length < 5 || !int.TryParse(f[1], out int conv)) return;
+            int conv;
+            if (f.Length < 5 || !int.TryParse(f[1], out conv))
+                return;
 
             string text = null;
             try
             {
-                await ChatCrypto.GetChatKeyAsync(conv, create: false);   // the chat may not have been opened yet
+                await ChatCrypto.GetChatKeyAsync(conv, false);   // the chat may not have been opened yet
                 text = ChatCrypto.DecryptText(conv, f[4]);
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine(ex);
             }
+            if (text == null)
+                text = "(open the chat to read it)";
 
-            ChatSummary chat = _list.Find(conv);
-            string body = text ?? "(open the chat to read it)";
-            if (chat == null)
+            ChatSummary found = list.Find(conv);
+            if (found == null)
             {
-                await DisplayAlert("\u23F0 Reminder", body, "OK");
+                await DisplayAlert("⏰ Reminder", text, "OK");
                 return;
             }
-            bool open = await DisplayAlert("\u23F0 Reminder", "From \"" + chat.Title + "\":\n\n" + body, "Open chat", "Later");
+
+            bool open = await DisplayAlert("⏰ Reminder", "From \"" + found.Title + "\":\n\n" + text, "Open chat", "Later");
             if (open)
             {
-                _list.SetSelected(chat.Id);
-                OnChatChosen(chat);
+                list.SetSelected(found.Id);
+                OnChatChosen(found);
             }
         }
 
         // What the right panel shows while no chat is open.
         private static View BuildEmptyState()
         {
-            var stack = new VerticalStackLayout
-            {
-                Spacing = 8,
-                HorizontalOptions = LayoutOptions.Center,
-                VerticalOptions = LayoutOptions.Center
-            };
-            var name = new Label
-            {
-                Text = "zypher",
-                FontSize = 34,
-                FontAttributes = FontAttributes.Bold,
-                HorizontalOptions = LayoutOptions.Center
-            };
+            Label name = new Label();
+            name.Text = "zypher";
+            name.FontSize = 34;
+            name.FontAttributes = FontAttributes.Bold;
+            name.HorizontalOptions = LayoutOptions.Center;
             name.SetDynamicResource(Label.TextColorProperty, "Text");
-            var hint = new Label
-            {
-                Text = "Pick a chat on the left, or start a new one.",
-                FontSize = 14,
-                HorizontalOptions = LayoutOptions.Center,
-                HorizontalTextAlignment = TextAlignment.Center
-            };
+
+            Label hint = new Label();
+            hint.Text = "Pick a chat on the left, or start a new one.";
+            hint.FontSize = 14;
+            hint.HorizontalOptions = LayoutOptions.Center;
+            hint.HorizontalTextAlignment = TextAlignment.Center;
             hint.SetDynamicResource(Label.TextColorProperty, "Faint");
+
+            VerticalStackLayout stack = new VerticalStackLayout();
+            stack.Spacing = 8;
+            stack.HorizontalOptions = LayoutOptions.Center;
+            stack.VerticalOptions = LayoutOptions.Center;
             stack.Children.Add(name);
             stack.Children.Add(hint);
             return stack;
         }
 
-        // ---------- showing the page ----------
+        // =================== SHOWING THE PAGE ===================
 
         protected override async void OnAppearing()
         {
@@ -197,122 +279,133 @@ namespace Zypher
             UserSession.Connection.AttachChatHandler(OnLine);   // stays attached while pages open on top of this one
             ApplyLayout();
 
-            await _list.OnShownAsync();
-            if (_chat != null) await _chat.OnReturnedAsync();
+            await list.OnShownAsync();
+            if (chat != null)
+                await chat.OnReturnedAsync();
         }
 
         // Stops the Android back button from going back to the login screen while logged in.
         // In a narrow window it closes the open chat instead.
         protected override bool OnBackButtonPressed()
         {
-            if (_chat != null && Width < WideAt) CloseChat(clearSelection: true);
+            if (chat != null && Width < WideAt)
+                CloseChat(true);
             return true;
         }
 
-        // ---------- lines coming from the server ----------
+        // =================== LINES FROM THE SERVER ===================
 
+        // Called (on a background thread) for every chat line. The work is done on the main thread.
         private void OnLine(string line)
         {
-            Microsoft.Maui.ApplicationModel.MainThread.BeginInvokeOnMainThread(() =>
-            {
-                if (line.StartsWith("RMD|"))
-                {
-                    _ = ShowReminderAsync(line);
-                    return;
-                }
-                _list.HandleLine(line);
-                _chat?.HandleLine(line);
-            });
+            MainThread.BeginInvokeOnMainThread(() => HandleLine(line));
         }
 
-        // ---------- opening and closing chats ----------
-
-        private void OnChatChosen(ChatSummary chat)
+        private void HandleLine(string line)
         {
-            if (_chat != null && _chatId == chat.Id)
+            if (line.StartsWith("RMD|"))
             {
-                ApplyLayout();                       // already open (in a narrow window: bring it to the front)
+                Task reminder = ShowReminderAsync(line);
+                return;
+            }
+            list.HandleLine(line);
+            if (chat != null)
+                chat.HandleLine(line);
+        }
+
+        // =================== OPENING AND CLOSING CHATS ===================
+
+        private void OnChatChosen(ChatSummary chosen)
+        {
+            if (chat != null && chatId == chosen.Id)
+            {
+                ApplyLayout();   // already open (in a narrow window: bring it to the front)
                 return;
             }
 
-            CloseChat(clearSelection: false);
+            CloseChat(false);
 
-            _chatId = chat.Id;
-            _chat = new ChatPage(chat.Id, chat.Title, chat.Type == "group", chat.OtherUser);
-            _chat.Closed += OnChatClosed;
-            _empty.IsVisible = false;
-            _right.Children.Add(_chat);
+            chatId = chosen.Id;
+            chat = new ChatPage(chosen.Id, chosen.Title, chosen.Type == "group", chosen.OtherUser);
+            chat.Closed += OnChatClosed;
+            empty.IsVisible = false;
+            right.Children.Add(chat);
             ApplyLayout();
 
-            _ = _chat.StartAsync();
+            Task start = chat.StartAsync();
         }
 
         private void OnChatClosed()
         {
-            CloseChat(clearSelection: true);
+            CloseChat(true);
         }
 
         private void CloseChat(bool clearSelection)
         {
-            if (_chat == null) return;
+            if (chat == null)
+                return;
 
-            ChatPage old = _chat;
-            _chat = null;
-            _chatId = -1;
+            ChatPage old = chat;
+            chat = null;
+            chatId = -1;
             old.Closed -= OnChatClosed;
             old.Stop();
-            _right.Children.Remove(old);
-            _empty.IsVisible = true;
+            right.Children.Remove(old);
+            empty.IsVisible = true;
 
-            if (clearSelection) _list.SetSelected(-1);
+            if (clearSelection)
+                list.SetSelected(-1);
             ApplyLayout();
         }
 
-        // ---------- log out ----------
+        // =================== LOG OUT ===================
 
         private async void OnLogout()
         {
-            CloseChat(clearSelection: true);
-            _list.Stop();
+            CloseChat(true);
+            list.Stop();
             LocalNet.StateChanged -= OnNetworkStateChanged;
             LocalNet.BackOnline -= OnBackOnline;
             LocalNet.MustLogInAgain -= OnMustLogInAgain;
             UserSession.Connection.DetachChatHandler();
-            UserSession.Clear();                  // clears the session and closes the connection
+            UserSession.Clear();                  // forgets the user and closes the connection
             await Navigation.PopToRootAsync();    // back to the login page
         }
 
-        // ---------- one panel or two ----------
+        // =================== ONE PANEL OR TWO ===================
 
         private void ApplyLayout()
         {
-            if (Width <= 0) return;
+            if (Width <= 0)
+                return;
 
             bool wide = Width >= WideAt;
             if (wide)
             {
-                _root.ColumnDefinitions[0].Width = new GridLength(SidebarWidth);
-                _root.ColumnDefinitions[1].Width = GridLength.Star;
-                _list.IsVisible = true;
-                _right.IsVisible = true;
-                _chat?.SetShowBack(false);
+                // Wide window: both panels.
+                root.ColumnDefinitions[0].Width = new GridLength(SidebarWidth);
+                root.ColumnDefinitions[1].Width = GridLength.Star;
+                list.IsVisible = true;
+                right.IsVisible = true;
+                if (chat != null)
+                    chat.SetShowBack(false);
             }
-            else if (_chat == null)
+            else if (chat == null)
             {
                 // Narrow window, no chat open: only the list.
-                _root.ColumnDefinitions[0].Width = GridLength.Star;
-                _root.ColumnDefinitions[1].Width = new GridLength(0);
-                _list.IsVisible = true;
-                _right.IsVisible = false;
+                root.ColumnDefinitions[0].Width = GridLength.Star;
+                root.ColumnDefinitions[1].Width = new GridLength(0);
+                list.IsVisible = true;
+                right.IsVisible = false;
             }
             else
             {
-                // Narrow window, chat open: only the chat, with a back arrow.
-                _root.ColumnDefinitions[0].Width = new GridLength(0);
-                _root.ColumnDefinitions[1].Width = GridLength.Star;
-                _list.IsVisible = false;
-                _right.IsVisible = true;
-                _chat.SetShowBack(true);
+                // Narrow window, a chat is open: only the chat, with a back arrow.
+                root.ColumnDefinitions[0].Width = new GridLength(0);
+                root.ColumnDefinitions[1].Width = GridLength.Star;
+                list.IsVisible = false;
+                right.IsVisible = true;
+                chat.SetShowBack(true);
             }
         }
     }

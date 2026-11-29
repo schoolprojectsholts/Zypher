@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Threading.Tasks;
 using Microsoft.Maui.Controls;
 
@@ -6,25 +6,25 @@ namespace Zypher
 {
     public partial class VerifyCodePage : ContentPage
     {
-        private readonly string _username;
-        private readonly string _email;
-        private readonly string _passwordHash;
-        private bool _resendCooldown;
+        private string username;
+        private string email;
+        private string passwordHash;
+        private bool resendCooldown;   // true for 30 seconds after "send again"
 
         public VerifyCodePage(string username, string email, string passwordHash)
         {
             InitializeComponent();
-            _username = username;
-            _email = email;
-            _passwordHash = passwordHash;
-            InfoLabel.Text = $"We sent a 6-digit code to\n{email}\nIt expires in 10 minutes.";
+            this.username = username;
+            this.email = email;
+            this.passwordHash = passwordHash;
+            InfoLabel.Text = "We sent a 6-digit code to\n" + email + "\nIt expires in 10 minutes.";
         }
 
         private async void OnVerifyClicked(object sender, EventArgs e)
         {
             HideError();
 
-            string code = CodeEntry.Text?.Trim() ?? "";
+            string code = Input.TextOf(CodeEntry);
             if (code.Length != 6)
             {
                 ShowError("Please enter the 6-digit code.");
@@ -35,7 +35,7 @@ namespace Zypher
             VerifyButton.Text = "Checking…";
             try
             {
-                string reply = await UserSession.Connection.RequestAsync($"VERIFY|{_username}|{code}");
+                string reply = await UserSession.Connection.RequestAsync("VERIFY|" + username + "|" + code);
 
                 if (reply == "OK")
                 {
@@ -61,20 +61,21 @@ namespace Zypher
 
         private async void OnResendTapped(object sender, EventArgs e)
         {
-            if (_resendCooldown) return;
+            if (resendCooldown)
+                return;
             HideError();
 
             try
             {
-                string reply = await UserSession.Connection.RequestAsync($"REGISTER|{_username}|{_email}|{_passwordHash}");
+                string reply = await UserSession.Connection.RequestAsync("REGISTER|" + username + "|" + email + "|" + passwordHash);
 
                 if (reply == "CODE_SENT")
                 {
                     await DisplayAlert("Code sent", "A new code was sent to your email.", "OK");
-                    _resendCooldown = true;
+                    resendCooldown = true;
                     ResendLabel.Opacity = 0.4;
-                    await Task.Delay(TimeSpan.FromSeconds(30));
-                    _resendCooldown = false;
+                    await Task.Delay(30000);
+                    resendCooldown = false;
                     ResendLabel.Opacity = 1;
                 }
                 else

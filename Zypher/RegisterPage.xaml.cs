@@ -1,5 +1,4 @@
-using System;
-using System.Linq;
+﻿using System;
 using System.Text.RegularExpressions;
 using Microsoft.Maui.Controls;
 
@@ -7,10 +6,10 @@ namespace Zypher
 {
     public partial class RegisterPage : ContentPage
     {
-        private static readonly Regex UsernameRegex = new(@"^[A-Za-z0-9_]{3,20}$");
-        private static readonly Regex EmailRegex = new(@"^[^@\s|]+@[^@\s|]+\.[^@\s|]+$");
+        private static Regex UsernameRegex = new Regex(@"^[A-Za-z0-9_]{3,20}$");
+        private static Regex EmailRegex = new Regex(@"^[^@\s|]+@[^@\s|]+\.[^@\s|]+$");
 
-        public RegisterPage(string prefillUsername = "")
+        public RegisterPage(string prefillUsername)
         {
             InitializeComponent();
             UsernameEntry.Text = prefillUsername;
@@ -20,10 +19,10 @@ namespace Zypher
         {
             HideError();
 
-            string username = UsernameEntry.Text?.Trim() ?? "";
-            string email = EmailEntry.Text?.Trim() ?? "";
-            string password = PasswordEntry.Text ?? "";
-            string confirm = ConfirmEntry.Text ?? "";
+            string username = Input.TextOf(UsernameEntry);
+            string email = Input.TextOf(EmailEntry);
+            string password = Input.RawTextOf(PasswordEntry);
+            string confirm = Input.RawTextOf(ConfirmEntry);
 
             if (!UsernameRegex.IsMatch(username))
             {
@@ -35,7 +34,7 @@ namespace Zypher
                 ShowError("Please enter a valid email address.");
                 return;
             }
-            if (password.Length < 8 || !password.Any(char.IsLetter) || !password.Any(char.IsDigit))
+            if (!Input.IsStrongPassword(password))
             {
                 ShowError("Password must be at least 8 characters and include letters and numbers.");
                 return;
@@ -51,7 +50,7 @@ namespace Zypher
             SetBusy(true);
             try
             {
-                string reply = await UserSession.Connection.RequestAsync($"REGISTER|{username}|{email}|{passwordHash}");
+                string reply = await UserSession.Connection.RequestAsync("REGISTER|" + username + "|" + email + "|" + passwordHash);
 
                 if (reply == "CODE_SENT")
                     await Navigation.PushAsync(new VerifyCodePage(username, email, passwordHash));
@@ -89,7 +88,10 @@ namespace Zypher
         private void SetBusy(bool busy)
         {
             RegisterButton.IsEnabled = !busy;
-            RegisterButton.Text = busy ? "Sending…" : "Send verification code";
+            if (busy)
+                RegisterButton.Text = "Sending…";
+            else
+                RegisterButton.Text = "Send verification code";
         }
     }
 }

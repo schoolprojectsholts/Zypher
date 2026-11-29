@@ -1,18 +1,19 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
-using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using Microsoft.Maui;
+using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Graphics;
-using Color = Microsoft.Maui.Graphics.Color;
-using Colors = Microsoft.Maui.Graphics.Colors;
 using Microsoft.Maui.Storage;
 using SkiaSharp;
+using Color = Microsoft.Maui.Graphics.Color;
+using Colors = Microsoft.Maui.Graphics.Colors;
 
 namespace Zypher
 {
@@ -21,248 +22,593 @@ namespace Zypher
     {
         public string Initial { get; set; }
         public ImageSource Picture { get; set; }
-        public bool HasPicture => Picture != null;
-        public bool NoPicture => Picture == null;
-    }
 
-    // One row in the message list.
-    public class ChatItem : global::System.ComponentModel.INotifyPropertyChanged
-    {
-        public event global::System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
-        private void Changed(params string[] names)
+        public bool HasPicture
         {
-            foreach (string n in names)
-                PropertyChanged?.Invoke(this, new global::System.ComponentModel.PropertyChangedEventArgs(n));
+            get { return Picture != null; }
         }
 
-        public long Id { get; private set; }             // the message's number on the server (0 for system lines)
-        public void SetId(long id) => Id = id;           // a message sent while offline gets its number later
-        public string Username { get; private set; }     // who wrote it (null for system lines)
-        public bool IsMine { get; private set; }
-        public bool IsSystem { get; private set; }
+        public bool NoPicture
+        {
+            get { return Picture == null; }
+        }
+    }
 
-        private string _displayName = "";
-        public string DisplayName { get => _displayName; private set { _displayName = value; Changed(nameof(DisplayName), nameof(Initial)); } }
-        public string Initial => string.IsNullOrEmpty(_displayName) ? "?" : _displayName.Substring(0, 1).ToUpperInvariant();
+    // ===================== THE MESSAGES IN THE LIST =====================
+    // Every row in the message list is a ChatItem. The base class holds what every row shares
+    // (who wrote it, the picture next to it, the colors, who has read it), and each kind of
+    // message is a class that inherits from it and changes only what is different:
+    //
+    //   ChatItem (abstract)
+    //     |-- TextMessage       a normal message (also the "locked" / "changed on the way" notes)
+    //     |-- PhotoMessage      a photo or a GIF: no bubble around it, tap = open it big
+    //     |-- ViewOnceMessage   a view-once photo: tap = ask the server for it, one time only
+    //     |-- PollMessage       a poll: tap = vote, the text is rebuilt after every vote
+    //     |-- SystemMessage     a small grey line in the middle ("Reminder set", errors)
+    //
+    // The list on screen holds ChatItem, and ChatPage never checks which kind a message is:
+    // it calls item.OnTappedAsync(this) and every kind does its own thing (polymorphism).
+    //
+    // INotifyPropertyChanged = a message can tell the screen "my text/color changed, draw me again".
+    public abstract class ChatItem : INotifyPropertyChanged
+    {
+        public event PropertyChangedEventHandler PropertyChanged;
 
-        private ImageSource _avatar;
-        public ImageSource AvatarSource { get => _avatar; private set { _avatar = value; Changed(nameof(AvatarSource), nameof(HasAvatar), nameof(NoAvatar)); } }
-        public bool HasAvatar => _avatar != null;
-        public bool NoAvatar => _avatar == null;
+        // protected: the subclasses tell the screen when something they own has changed.
+        protected void Changed(string property)
+        {
+            if (PropertyChanged != null)
+                PropertyChanged(this, new PropertyChangedEventArgs(property));
+        }
+
+        // A message somebody wrote. Mine goes on the right, everybody else's on the left.
+        protected ChatItem(string sender, long id)
+        {
+            bool mine = string.Equals(sender, UserSession.Username, StringComparison.OrdinalIgnoreCase);
+            Id = id;
+            IsMine = mine;
+            if (mine)
+            {
+                Username = UserSession.Username;
+                Alignment = LayoutOptions.End;
+            }
+            else
+            {
+                Username = sender;
+                Alignment = LayoutOptions.Start;
+            }
+            displayName = Username;
+            if (displayName == null)
+                displayName = "";
+        }
+
+        // A line nobody wrote (only SystemMessage uses this one).
+        protected ChatItem()
+        {
+            Alignment = LayoutOptions.Center;
+        }
+
+        public long Id { get; private set; }             // the message's number on the server (0 = not known yet)
+        public string Username { get; }                  // who wrote it (null for system lines)
+        public bool IsMine { get; }
+        public LayoutOptions Alignment { get; }
+
+        // A message sent while offline gets its number from the server later.
+        public void SetId(long id)
+        {
+            Id = id;
+        }
+
+        // ---------- what every kind decides for itself ----------
+        // virtual = there is a usual answer, a subclass may change it. abstract = every subclass must answer.
+
+        public virtual bool IsSystem { get { return false; } }
+        public virtual bool IsText { get { return true; } }       // the screen shows the text label
+        public virtual bool IsImage { get { return false; } }     // the screen shows the picture
+        public virtual bool IsOnce { get { return false; } }      // the screen shows the little lock
+        public virtual ImageSource Picture { get { return null; } }
+        protected virtual bool HasBubble { get { return true; } } // photos and system lines have no bubble
+        public virtual double FontSize { get { return 15; } }
+        public virtual Thickness BubblePadding { get { return new Thickness(14, 10); } }
+        public virtual Thickness NameMargin { get { return new Thickness(0); } }
+        public virtual bool CanRemind { get { return false; } }   // "Remind me..." in the right-click menu
+
+        // The title of the right-click menu. Every subclass must give one.
+        public abstract string MenuTitle { get; }
+
+        // A left click on the message. By default nothing happens.
+        public virtual Task OnTappedAsync(ChatPage page)
+        {
+            return Task.CompletedTask;
+        }
+
+        // Only the subclasses can change the text (encapsulation): a poll rebuilds it, a view-once photo updates it.
+        private string text = "";
+        public string Text
+        {
+            get { return text; }
+            protected set
+            {
+                if (value == null)
+                    value = "";
+                text = value;
+                Changed("Text");
+            }
+        }
+
+        // ---------- the writer's name and picture ----------
+
+        private string displayName = "";
+        public string DisplayName
+        {
+            get { return displayName; }
+            private set
+            {
+                displayName = value;
+                Changed("DisplayName");
+                Changed("Initial");
+            }
+        }
+
+        public string Initial
+        {
+            get
+            {
+                if (string.IsNullOrEmpty(displayName))
+                    return "?";
+                return displayName.Substring(0, 1).ToUpperInvariant();
+            }
+        }
+
+        private ImageSource avatar;
+        public ImageSource AvatarSource
+        {
+            get { return avatar; }
+            private set
+            {
+                avatar = value;
+                Changed("AvatarSource");
+                Changed("HasAvatar");
+                Changed("NoAvatar");
+            }
+        }
+
+        public bool HasAvatar { get { return avatar != null; } }
+        public bool NoAvatar { get { return avatar == null; } }
 
         // Names are shown above messages only in groups with 3 or more people.
-        private bool _namesOn;
-        public bool ShowName => _namesOn && !IsSystem;
-        public void SetNamesOn(bool on) { _namesOn = on; Changed(nameof(ShowName)); }
+        private bool namesOn;
+        public bool ShowName { get { return namesOn && !IsSystem; } }
+
+        public void SetNamesOn(bool on)
+        {
+            namesOn = on;
+            Changed("ShowName");
+        }
 
         // Only the last message of a run from the same person shows the picture
         // (the other messages keep an invisible gap so the bubbles stay lined up).
-        private bool _lastInRun = true;
-        public bool IsLastInRun { get => _lastInRun; set { _lastInRun = value; Changed(nameof(AvatarOpacity)); } }
-        public double AvatarOpacity => _lastInRun ? 1.0 : 0.0;
+        private bool lastInRun = true;
+        public bool IsLastInRun
+        {
+            get { return lastInRun; }
+            set
+            {
+                lastInRun = value;
+                Changed("AvatarOpacity");
+            }
+        }
+
+        public double AvatarOpacity
+        {
+            get
+            {
+                if (lastInRun)
+                    return 1.0;
+                return 0.0;
+            }
+        }
 
         // The people who have read this message (shown as tiny pictures under it).
-        private List<SeenAvatar> _seenBy = new();
-        public List<SeenAvatar> SeenBy => _seenBy;
-        public bool HasSeen => _seenBy.Count > 0;
+        private List<SeenAvatar> seenBy = new List<SeenAvatar>();
+        public List<SeenAvatar> SeenBy { get { return seenBy; } }
+        public bool HasSeen { get { return seenBy.Count > 0; } }
+
         public void SetSeenBy(List<SeenAvatar> list)
         {
-            _seenBy = list;
-            Changed(nameof(SeenBy), nameof(HasSeen));
+            seenBy = list;
+            Changed("SeenBy");
+            Changed("HasSeen");
         }
 
-        public bool ShowLeftAvatar => !IsMine && !IsSystem;
-        public bool ShowRightAvatar => IsMine && !IsSystem;
+        public bool ShowLeftAvatar { get { return !IsMine && !IsSystem; } }
+        public bool ShowRightAvatar { get { return IsMine && !IsSystem; } }
 
-        // Colors come from the current theme every time they are read,
+        // ---------- colors ----------
+        // They come from the current theme every time they are read,
         // so RefreshColors() is enough to recolor a message after the theme changes.
-        private bool Plain => IsSystem || Picture != null;   // no bubble around system lines, photos and GIFs
-        public Color BubbleColor => Plain ? Colors.Transparent : (IsMine ? Theme.Mine : Theme.Theirs);
-        public Brush BubbleStroke => new SolidColorBrush(Plain ? Colors.Transparent
-                                       : IsMine ? (Theme.IsNeon ? Theme.Accent : Theme.Mine) : Theme.Line);
-        public Color TextColor => IsSystem ? Theme.Muted : (IsMine ? Theme.MineText : Theme.Text);
-        public Brush TextBrush => new SolidColorBrush(TextColor);
-        public Color NameColor => IsMine ? Theme.MineText : Theme.Accent;
 
-        public void RefreshColors() =>
-            Changed(nameof(BubbleColor), nameof(BubbleStroke), nameof(TextColor), nameof(TextBrush), nameof(NameColor));
-        public LayoutOptions Alignment { get; set; }
-        public double FontSize { get; set; } = 15;
-        private string _text;
-        public string Text { get => _text; set { _text = value; Changed(nameof(Text)); } }
-
-        // Photos and GIFs are shown on their own, without a coloured bubble around them.
-        public Thickness BubblePadding { get; set; } = new Thickness(14, 10);
-        public Thickness NameMargin { get; set; } = new Thickness(0);
-
-        // A view-once photo is shown as a note until it is opened (and as a note afterwards, too).
-        public bool IsOnce { get; private set; }
-        public string OnceState { get; private set; } = "";     // "pending" or "opened"
-        public void SetOnce(string state)
+        public Color BubbleColor
         {
-            IsOnce = true;
-            OnceState = state == "opened" ? "opened" : "pending";
-            if (OnceState == "opened")
-                Text = IsMine ? "View-once photo · opened" : "Photo · opened";
-            else
-                Text = IsMine ? "View-once photo · not opened yet" : "Tap to view photo (once)";
+            get
+            {
+                if (!HasBubble)
+                    return Colors.Transparent;
+                if (IsMine)
+                    return Theme.Mine;
+                return Theme.Theirs;
+            }
         }
 
-        // For photo messages: the picture to show instead of text.
-        public ImageSource Picture { get; set; }
-        public bool IsImage => Picture != null;
-        public bool IsText => Picture == null;
+        public Brush BubbleStroke
+        {
+            get
+            {
+                Color color;
+                if (!HasBubble)
+                    color = Colors.Transparent;
+                else if (!IsMine)
+                    color = Theme.Line;
+                else if (Theme.IsNeon)
+                    color = Theme.Accent;   // the neon theme gives my bubbles a glowing edge
+                else
+                    color = Theme.Mine;
+                return new SolidColorBrush(color);
+            }
+        }
 
-        // Looks up this person's display name and picture (cached) and fills them in.
+        public Color TextColor
+        {
+            get
+            {
+                if (IsSystem)
+                    return Theme.Muted;
+                if (IsMine)
+                    return Theme.MineText;
+                return Theme.Text;
+            }
+        }
+
+        public Brush TextBrush { get { return new SolidColorBrush(TextColor); } }
+
+        public Color NameColor
+        {
+            get
+            {
+                if (IsMine)
+                    return Theme.MineText;
+                return Theme.Accent;
+            }
+        }
+
+        public void RefreshColors()
+        {
+            Changed("BubbleColor");
+            Changed("BubbleStroke");
+            Changed("TextColor");
+            Changed("TextBrush");
+            Changed("NameColor");
+        }
+
+        // Looks up this person's display name and picture (remembered in ProfileCache) and fills them in.
         public async void LoadProfile()
         {
-            if (Username == null) return;
+            if (Username == null)
+                return;
             try
             {
                 ProfileInfo info = await ProfileCache.GetAsync(Username);
                 DisplayName = info.Display;
                 if (info.Avatar != null)
-                {
-                    byte[] bytes = info.Avatar;
-                    AvatarSource = ImageSource.FromStream(() => new MemoryStream(bytes));
-                }
+                    AvatarSource = PictureFromBytes(info.Avatar);
             }
             catch (Exception ex)
             {
-                global::System.Diagnostics.Debug.WriteLine(ex);
+                System.Diagnostics.Debug.WriteLine(ex);
             }
         }
 
-        // Builds a row for a message. Mine goes on the right, everybody else's on the left.
-        public static ChatItem Create(string sender, long id, string text, ImageSource picture)
+        // Turns picture bytes (JPEG) into something an Image can show.
+        public static ImageSource PictureFromBytes(byte[] bytes)
         {
-            bool mine = string.Equals(sender, UserSession.Username, StringComparison.OrdinalIgnoreCase);
-            return new ChatItem
-            {
-                Id = id,
-                Username = mine ? UserSession.Username : sender,
-                _displayName = mine ? UserSession.Username : sender,
-                IsMine = mine,
-                Text = text,
-                Picture = picture,
-                BubblePadding = picture != null ? new Thickness(0) : new Thickness(14, 10),
-                NameMargin = picture != null ? new Thickness(4, 0, 0, 2) : new Thickness(0),
-                Alignment = mine ? LayoutOptions.End : LayoutOptions.Start
-            };
+            return ImageSource.FromStream(() => new MemoryStream(bytes));
+        }
+    }
+
+    // A normal message. The right-click menu offers reminders, and its title is the start of the text.
+    public class TextMessage : ChatItem
+    {
+        public TextMessage(string sender, long id, string text) : base(sender, id)
+        {
+            Text = text;
         }
 
-        public static ImageSource PictureFromBytes(byte[] bytes) => ImageSource.FromStream(() => new MemoryStream(bytes));
+        public override bool CanRemind { get { return true; } }
 
-        // ---------- polls ----------
-        // A poll is shown as a normal bubble whose text is rebuilt every time somebody votes.
+        public override string MenuTitle
+        {
+            get
+            {
+                if (string.IsNullOrWhiteSpace(Text))
+                    return "Message";
+                return Text.Replace('\n', ' ');
+            }
+        }
+    }
 
-        public bool IsPoll { get; private set; }
-        public string PollQuestion { get; private set; } = "";
-        public string[] PollOptions { get; private set; } = Array.Empty<string>();
-        private readonly Dictionary<string, int> _votes = new(StringComparer.OrdinalIgnoreCase);   // user -> answer
+    // A photo or a GIF. Shown on its own without a bubble; a tap opens it big.
+    public class PhotoMessage : ChatItem
+    {
+        private ImageSource picture;
 
-        // The poll arrives encrypted; decrypted it is the question, then one answer per line.
-        public static ChatItem CreatePoll(string sender, long id, string plain)
+        public PhotoMessage(string sender, long id, ImageSource picture) : base(sender, id)
+        {
+            if (picture == null)
+                throw new ArgumentNullException("picture");
+            this.picture = picture;
+        }
+
+        public override ImageSource Picture { get { return picture; } }
+        public override bool IsText { get { return false; } }
+        public override bool IsImage { get { return true; } }
+        protected override bool HasBubble { get { return false; } }
+        public override Thickness BubblePadding { get { return new Thickness(0); } }
+        public override Thickness NameMargin { get { return new Thickness(4, 0, 0, 2); } }
+        public override string MenuTitle { get { return "Photo"; } }
+
+        public override Task OnTappedAsync(ChatPage page)
+        {
+            page.ShowPhotoViewer(picture);
+            return Task.CompletedTask;
+        }
+    }
+
+    // A view-once photo. The photo itself is not here: it is asked for from the server
+    // only when somebody else taps it, and after that it can't be opened again.
+    public class ViewOnceMessage : ChatItem
+    {
+        private bool opened;
+
+        public ViewOnceMessage(string sender, long id, string state) : base(sender, id)
+        {
+            opened = state == "opened";
+            UpdateText();
+        }
+
+        public override bool IsOnce { get { return true; } }
+        public bool IsOpened { get { return opened; } }
+        public override string MenuTitle { get { return "View-once photo"; } }
+
+        public void MarkOpened()
+        {
+            opened = true;
+            UpdateText();
+        }
+
+        // My own view-once photo can't be opened by me, and an opened one can't be opened again.
+        public override async Task OnTappedAsync(ChatPage page)
+        {
+            if (!IsMine && !opened && Id > 0)
+                await page.OpenOncePhotoAsync(this);
+        }
+
+        private void UpdateText()
+        {
+            if (opened && IsMine)
+                Text = "View-once photo · opened";
+            else if (opened)
+                Text = "Photo · opened";
+            else if (IsMine)
+                Text = "View-once photo · not opened yet";
+            else
+                Text = "Tap to view photo (once)";
+        }
+    }
+
+    // A poll. It arrives encrypted; unlocked, it is the question, then one answer per line.
+    // It is shown as a normal bubble whose text is rebuilt every time somebody votes.
+    public class PollMessage : ChatItem
+    {
+        private List<string> options = new List<string>();
+        private Dictionary<string, int> votes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);   // user -> answer
+
+        public PollMessage(string sender, long id, string plain) : base(sender, id)
         {
             string[] lines = plain.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-            ChatItem item = Create(sender, id, "", null);
-            item.IsPoll = true;
-            item.PollQuestion = lines.Length > 0 ? lines[0] : "Poll";
-            item.PollOptions = lines.Skip(1).Take(10).ToArray();
-            item.RefreshPollText();
-            return item;
+            if (lines.Length > 0)
+                Question = lines[0];
+            else
+                Question = "Poll";
+
+            for (int i = 1; i < lines.Length && options.Count < 10; i++)
+                options.Add(lines[i]);
+
+            RefreshText();
+        }
+
+        public string Question { get; }
+        public int OptionCount { get { return options.Count; } }
+        public override string MenuTitle { get { return Question; } }
+
+        // Read-only from outside: nobody else can change the answers.
+        public string OptionAt(int index)
+        {
+            return options[index];
+        }
+
+        // The answer I voted for, or -1.
+        public int MyVote
+        {
+            get
+            {
+                string me = UserSession.Username;
+                if (me != null && votes.ContainsKey(me))
+                    return votes[me];
+                return -1;
+            }
         }
 
         public void SetVote(string user, int choice)
         {
-            if (choice < 0 || choice >= PollOptions.Length) return;
-            _votes[user] = choice;
-            RefreshPollText();
+            if (choice < 0 || choice >= options.Count)
+                return;
+            votes[user] = choice;
+            RefreshText();
         }
 
-        public int MyVote => _votes.TryGetValue(UserSession.Username ?? "", out int c) ? c : -1;
-
-        private void RefreshPollText()
+        public override Task OnTappedAsync(ChatPage page)
         {
-            var text = new StringBuilder();
-            text.Append("\U0001F4CA ").Append(PollQuestion).Append('\n');
-            int mine = MyVote;
-            for (int i = 0; i < PollOptions.Length; i++)
+            return page.VoteAsync(this);
+        }
+
+        // How many people voted for this answer.
+        private int CountVotes(int choice)
+        {
+            int count = 0;
+            foreach (int vote in votes.Values)
             {
-                int count = _votes.Values.Count(v => v == i);
-                text.Append('\n').Append(i == mine ? "\u2713 " : "   ").Append(PollOptions[i])
-                    .Append("  \u2014  ").Append(count).Append(count == 1 ? " vote" : " votes");
+                if (vote == choice)
+                    count++;
             }
-            text.Append("\n\n").Append(mine < 0 ? "Tap to vote" : "Tap to change your vote");
-            Text = text.ToString();
+            return count;
         }
 
-        public static ChatItem System(string text) => new ChatItem
+        private void RefreshText()
         {
-            IsSystem = true,
-            Text = text,
-            Alignment = LayoutOptions.Center,
-            FontSize = 12
-        };
+            StringBuilder s = new StringBuilder();
+            s.Append("\U0001F4CA ").Append(Question).Append('\n');   // 📊
+
+            int mine = MyVote;
+            for (int i = 0; i < options.Count; i++)
+            {
+                int count = CountVotes(i);
+                s.Append('\n');
+                if (i == mine)
+                    s.Append("✓ ");   // ✓ next to my answer
+                else
+                    s.Append("   ");
+                s.Append(options[i]).Append("  —  ").Append(count);
+                if (count == 1)
+                    s.Append(" vote");
+                else
+                    s.Append(" votes");
+            }
+
+            s.Append("\n\n");
+            if (mine < 0)
+                s.Append("Tap to vote");
+            else
+                s.Append("Tap to change your vote");
+            Text = s.ToString();
+        }
     }
 
+    // A small grey line in the middle of the chat: nobody wrote it, it has no bubble and no menu.
+    public class SystemMessage : ChatItem
+    {
+        public SystemMessage(string text) : base()
+        {
+            Text = text;
+        }
+
+        public override bool IsSystem { get { return true; } }
+        protected override bool HasBubble { get { return false; } }
+        public override double FontSize { get { return 12; } }
+        public override string MenuTitle { get { return ""; } }
+    }
+
+    // ===================== THE CHAT SCREEN =====================
+    // The right panel of the HomePage: the messages of one chat, the message box, emoji, GIFs,
+    // photos, drawing, polls and reminders.
     public partial class ChatPage : HostedView
     {
-        private readonly ObservableCollection<ChatItem> _items = new();
-        private readonly int _conversationId;
-        private readonly bool _isGroup;
-        private readonly string _otherUser;   // direct chats: the other person's username
-        private bool _opened;
-        private bool _namesOn;                // true in groups with 3 or more members
+        // Text for messages that can't be unlocked.
+        private const string LockedText = "🔒 This message can't be unlocked on this device.";
+        private const string TamperedText = "⚠ This message was changed and can't be trusted.";
 
-        private string _baseSubtitle;
-        private string _plainSubtitle;
-        private int _timer;                   // disappearing-messages timer in seconds (0 = off)
-        private int _typingVersion;
-        private DateTime _lastTypingSent = DateTime.MinValue;
+        // The list on screen shows whatever is in 'items'.
+        private ObservableCollection<ChatItem> items = new ObservableCollection<ChatItem>();
 
-        // Text messages by their encrypted form. Every encryption uses a fresh random nonce, so the same
-        // ciphertext arriving twice (directly from a nearby app while offline, and later from the server)
+        private int conversationId;
+        private bool isGroup;
+        private string otherUser;          // direct chats: the other person's username
+        private bool namesOn;              // true in groups with 3 or more members
+
+        private string baseSubtitle;       // the grey line under the chat's name
+        private string plainSubtitle;      // the same, without the timer
+        private int timer;                 // disappearing-messages timer in seconds (0 = off)
+        private int typingVersion;         // goes up every time "typing..." is shown
+        private DateTime lastTypingSent = DateTime.MinValue;
+
+        // Text messages by their encrypted form. Every encryption uses a new random nonce, so the same
+        // encrypted text arriving twice (from a nearby app while offline, and later from the server)
         // is the same message: it is shown once.
-        private readonly Dictionary<string, ChatItem> _byCipher = new();
-        private readonly Dictionary<long, ChatItem> _polls = new();
+        private Dictionary<string, ChatItem> byCipher = new Dictionary<string, ChatItem>();
+        private Dictionary<long, PollMessage> polls = new Dictionary<long, PollMessage>();
 
-        private readonly Dictionary<string, long> _lastRead =
-            new(StringComparer.OrdinalIgnoreCase);
-        private int _seenVersion;
+        // How far each member has read (user -> the number of the last message they saw).
+        private Dictionary<string, long> lastRead = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        private int seenVersion;
 
-        public ChatPage(int conversationId, string title, bool isGroup, string otherUser = null)
+        private InkLayer ink;              // drawing on the chat (Ink.cs)
+
+        // Raised when this chat should disappear from the right panel (back button, chat deleted...).
+        public event Action Closed;
+
+        public ChatPage(int conversationId, string title, bool isGroup, string otherUser)
         {
             InitializeComponent();
-            _conversationId = conversationId;
-            _isGroup = isGroup;
-            _otherUser = otherUser;
+            this.conversationId = conversationId;
+            this.isGroup = isGroup;
+            this.otherUser = otherUser;
 
-            _plainSubtitle = isGroup ? "Group chat  ·  tap for info" : "Direct message  ·  tap for profile";
-            _baseSubtitle = _plainSubtitle;
+            if (isGroup)
+                plainSubtitle = "Group chat  ·  tap for info";
+            else
+                plainSubtitle = "Direct message  ·  tap for profile";
+            baseSubtitle = plainSubtitle;
+
             TitleLabel.Text = title;
-            SubtitleLabel.Text = _baseSubtitle;
-            AvatarLabel.Text = string.IsNullOrEmpty(title) ? "?" : title.Substring(0, 1).ToUpperInvariant();
-            MessagesView.ItemsSource = _items;
+            SubtitleLabel.Text = baseSubtitle;
+            if (string.IsNullOrEmpty(title))
+                AvatarLabel.Text = "?";
+            else
+                AvatarLabel.Text = title.Substring(0, 1).ToUpperInvariant();
+
+            MessagesView.ItemsSource = items;
             PatternDrawable.AddBehind(MessagesView);
             BuildEmojiPicker();
             BuildInk();
 
             // Recolor when the theme changes (and when coming back, in case it changed while we were hidden).
-            Loaded += (s, e) => { Theme.Changed += OnThemeChanged; OnThemeChanged(); };
-            Unloaded += (s, e) => Theme.Changed -= OnThemeChanged;
+            Loaded += OnLoaded;
+            Unloaded += OnUnloaded;
+        }
+
+        private void OnLoaded(object sender, EventArgs e)
+        {
+            Theme.Changed += OnThemeChanged;
+            OnThemeChanged();
+        }
+
+        private void OnUnloaded(object sender, EventArgs e)
+        {
+            Theme.Changed -= OnThemeChanged;
         }
 
         private void OnThemeChanged()
         {
-            foreach (ChatItem item in _items) item.RefreshColors();
-            PatternView?.Invalidate();
-            _ink?.RefreshColors();
+            foreach (ChatItem item in items)
+                item.RefreshColors();
+            if (PatternView != null)
+                PatternView.Invalidate();
+            if (ink != null)
+                ink.RefreshColors();
         }
 
-        // ---------- emoji ----------
+        // =================== EMOJI ===================
 
-        private static readonly int[] ExtraEmoji =
+        private static int[] ExtraEmoji =
         {
             0x1F44D, 0x1F44E, 0x1F44B, 0x1F44F, 0x1F64F, 0x1F4AA, 0x1F44C, 0x270C,
             0x2764, 0x1F494, 0x1F499, 0x1F525, 0x2728, 0x1F389, 0x1F4AF, 0x1F680,
@@ -273,25 +619,30 @@ namespace Zypher
         // Fills the picker with the standard smiley range plus a few popular symbols.
         private void BuildEmojiPicker()
         {
-            var codes = new List<int>();
-            for (int c = 0x1F600; c <= 0x1F64F; c++) codes.Add(c);
-            codes.AddRange(ExtraEmoji);
+            List<int> codes = new List<int>();
+            for (int c = 0x1F600; c <= 0x1F64F; c++)
+                codes.Add(c);
+            foreach (int extra in ExtraEmoji)
+                codes.Add(extra);
 
             foreach (int code in codes)
             {
-                string emoji = char.ConvertFromUtf32(code);
-                var button = new Button
-                {
-                    Text = emoji,
-                    FontSize = 24,
-                    BackgroundColor = Colors.Transparent,
-                    Padding = 0,
-                    WidthRequest = 48,
-                    HeightRequest = 48
-                };
-                button.Clicked += (s, e) => InsertEmoji(emoji);
+                Button button = new Button();
+                button.Text = char.ConvertFromUtf32(code);   // the number of the emoji -> the emoji itself
+                button.FontSize = 24;
+                button.BackgroundColor = Colors.Transparent;
+                button.Padding = 0;
+                button.WidthRequest = 48;
+                button.HeightRequest = 48;
+                button.Clicked += OnEmojiClicked;
                 EmojiGrid.Children.Add(button);
             }
+        }
+
+        private void OnEmojiClicked(object sender, EventArgs e)
+        {
+            Button button = (Button)sender;
+            InsertEmoji(button.Text);
         }
 
         private void OnEmojiButtonClicked(object sender, EventArgs e)
@@ -300,28 +651,38 @@ namespace Zypher
             EmojiPanel.IsVisible = !EmojiPanel.IsVisible;
         }
 
-        // ---------- GIFs ----------
+        // Puts the emoji into the message box where the cursor is.
+        private void InsertEmoji(string emoji)
+        {
+            string text = Input.RawTextOf(MessageEntry);
+            int pos = Math.Clamp(MessageEntry.CursorPosition, 0, text.Length);
+            MessageEntry.Text = text.Insert(pos, emoji);
+            MessageEntry.CursorPosition = pos + emoji.Length;
+        }
+
+        // =================== GIFS ===================
 
         private async void OnGifButtonClicked(object sender, EventArgs e)
         {
             EmojiPanel.IsVisible = false;
             GifPanel.IsVisible = !GifPanel.IsVisible;
             if (GifPanel.IsVisible && GifGrid.Children.Count == 0)
-                await LoadGifsAsync("");   // empty search = trending GIFs
+                await LoadGifsAsync("");   // an empty search = the trending GIFs
         }
 
         private async void OnGifSearchClicked(object sender, EventArgs e)
         {
-            await LoadGifsAsync(GifSearchEntry.Text?.Trim() ?? "");
+            await LoadGifsAsync(Input.TextOf(GifSearchEntry));
         }
 
+        // GIFS|words -> one line per GIF: previewUrl<TAB>fullUrl
         private async Task LoadGifsAsync(string query)
         {
             GifStatusLabel.Text = "Loading...";
             GifGrid.Children.Clear();
             try
             {
-                string reply = await UserSession.Connection.RequestAsync($"GIFS|{query.Replace('|', ' ')}");
+                string reply = await UserSession.Connection.RequestAsync("GIFS|" + query.Replace('|', ' '));
                 if (reply == null || !reply.StartsWith("GIFS|"))
                 {
                     GifStatusLabel.Text = ChatClient.ErrorText(reply);
@@ -329,28 +690,33 @@ namespace Zypher
                 }
 
                 int count = 0;
-                foreach (string row in reply.Substring(5).Split((char)10, StringSplitOptions.RemoveEmptyEntries))
+                string[] rows = reply.Substring(5).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                foreach (string row in rows)
                 {
-                    string[] f = row.Split((char)9);
-                    if (f.Length < 2) continue;
+                    string[] f = row.Split('\t');
+                    if (f.Length < 2)
+                        continue;
 
-                    string fullUrl = f[1];
-                    var picture = new Image
-                    {
-                        Source = ImageSource.FromUri(new Uri(f[0])),
-                        IsAnimationPlaying = true,
-                        Aspect = Aspect.AspectFill,
-                        WidthRequest = 110,
-                        HeightRequest = 90,
-                        Margin = new Thickness(3)
-                    };
-                    var tap = new TapGestureRecognizer();
-                    tap.Tapped += async (s, e) => await SendGifAsync(fullUrl);
+                    Image picture = new Image();
+                    picture.Source = ImageSource.FromUri(new Uri(f[0]));
+                    picture.IsAnimationPlaying = true;
+                    picture.Aspect = Aspect.AspectFill;
+                    picture.WidthRequest = 110;
+                    picture.HeightRequest = 90;
+                    picture.Margin = new Thickness(3);
+                    picture.ClassId = f[1];   // the picture remembers its full-size link, for the tap
+
+                    TapGestureRecognizer tap = new TapGestureRecognizer();
+                    tap.Tapped += OnGifTapped;
                     picture.GestureRecognizers.Add(tap);
                     GifGrid.Children.Add(picture);
                     count++;
                 }
-                GifStatusLabel.Text = count == 0 ? "No GIFs found." : "";
+
+                if (count == 0)
+                    GifStatusLabel.Text = "No GIFs found.";
+                else
+                    GifStatusLabel.Text = "";
             }
             catch (Exception ex)
             {
@@ -359,48 +725,56 @@ namespace Zypher
             }
         }
 
+        private async void OnGifTapped(object sender, TappedEventArgs e)
+        {
+            Image picture = (Image)sender;
+            await SendGifAsync(picture.ClassId);
+        }
+
         // The message appears when the server sends it back (so it already has its number).
         private async Task SendGifAsync(string url)
         {
             GifPanel.IsVisible = false;
             try
             {
-                string secret = await ChatCrypto.EncryptTextAsync(_conversationId, url);
+                string secret = await ChatCrypto.EncryptTextAsync(conversationId, url);
                 if (secret == null)
                 {
-                    AddItem(ChatItem.System("Can't send yet: this chat has no encryption key on your device."));
+                    AddItem(new SystemMessage("Can't send yet: this chat has no encryption key on your device."));
                     return;
                 }
-                await UserSession.Connection.SendLineAsync("GIF|" + _conversationId + "|" + secret);
+                await UserSession.Connection.SendLineAsync("GIF|" + conversationId + "|" + secret);
             }
             catch (Exception ex)
             {
-                AddItem(ChatItem.System("Could not send the GIF."));
+                AddItem(new SystemMessage("Could not send the GIF."));
                 System.Diagnostics.Debug.WriteLine(ex);
             }
         }
 
-        // Puts the emoji into the message box where the cursor is.
-        private void InsertEmoji(string emoji)
+        // GIF links must come from GIPHY (checked after decrypting, because the server can't read them).
+        private static bool IsGiphyLink(string url)
         {
-            string text = MessageEntry.Text ?? "";
-            int pos = Math.Clamp(MessageEntry.CursorPosition, 0, text.Length);
-            MessageEntry.Text = text.Insert(pos, emoji);
-            MessageEntry.CursorPosition = pos + emoji.Length;
+            if (url.Length > 500)
+                return false;
+
+            Uri uri;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out uri))
+                return false;
+            if (uri.Scheme != "https")
+                return false;
+            return uri.Host == "giphy.com" || uri.Host.EndsWith(".giphy.com");
         }
 
-        // ---------- opening the chat ----------
+        // =================== OPENING AND CLOSING THE CHAT ===================
 
-        // The chat has been opened in the right-hand panel (called once by the HomePage).
+        // The chat was opened in the right panel (called once by the HomePage).
         public async Task StartAsync()
         {
             UserSession.Connection.Disconnected -= OnConnectionLost;
             UserSession.Connection.Disconnected += OnConnectionLost;
 
             await LoadHeaderAsync();
-
-            // Ask the server for this chat's recent messages. They arrive as HIST| lines.
-            _opened = true;
             await LoadHistoryAsync();
         }
 
@@ -415,11 +789,9 @@ namespace Zypher
         public void Stop()
         {
             UserSession.Connection.Disconnected -= OnConnectionLost;
-            _ink?.SetDrawing(false);
+            if (ink != null)
+                ink.SetDrawing(false);
         }
-
-        // Raised when this chat should disappear from the right-hand panel (back button, chat deleted, ...).
-        public event Action Closed;
 
         // The back arrow is only needed when the window is too narrow for two panels.
         public void SetShowBack(bool show)
@@ -427,36 +799,48 @@ namespace Zypher
             BackButton.IsVisible = show;
         }
 
-        // Gets the chat key (making it if this is a new chat), then asks the server for the recent messages.
+        private void RaiseClosed()
+        {
+            if (Closed != null)
+                Closed();
+        }
+
+        // Gets the chat key (makes it if this is a new chat), then asks the server for the recent messages.
         // They arrive as HIST| lines and are unlocked one by one in HandleLine.
         private async Task LoadHistoryAsync()
         {
             try
             {
-                byte[] key = await ChatCrypto.GetChatKeyAsync(_conversationId, create: true);
+                byte[] key = await ChatCrypto.GetChatKeyAsync(conversationId, true);
                 if (key == null)
-                    AddItem(ChatItem.System("Waiting for the encryption key. It arrives as soon as another member opens this chat."));
+                    AddItem(new SystemMessage("Waiting for the encryption key. It arrives as soon as another member opens this chat."));
 
-                string reply = await UserSession.Connection.RequestAsync($"OPEN|{_conversationId}");
+                // OPEN|chat -> "OK|members|timer"
+                string reply = await UserSession.Connection.RequestAsync("OPEN|" + conversationId);
                 if (reply == null || !reply.StartsWith("OK"))
                 {
-                    AddItem(ChatItem.System(ChatClient.ErrorText(reply)));
+                    AddItem(new SystemMessage(ChatClient.ErrorText(reply)));
                 }
                 else
                 {
-                    // "OK|3" = this chat has 3 members. Names are shown only for groups of 3+.
-                    int members = 0;
                     string[] parts = reply.Split('|');
-                    if (parts.Length > 1) int.TryParse(parts[1], out members);
-                    _namesOn = _isGroup && members >= 3;
-                    if (parts.Length > 2 && int.TryParse(parts[2], out int ttl)) ApplyTimer(ttl, announce: false);
-                    foreach (ChatItem item in _items) item.SetNamesOn(_namesOn);
+                    int members = 0;
+                    if (parts.Length > 1)
+                        int.TryParse(parts[1], out members);
+
+                    namesOn = isGroup && members >= 3;   // names above messages only in groups of 3+
+                    foreach (ChatItem item in items)
+                        item.SetNamesOn(namesOn);
+
+                    int ttl;
+                    if (parts.Length > 2 && int.TryParse(parts[2], out ttl))
+                        ApplyTimer(ttl, false);
                 }
                 await MarkReadAsync();
             }
             catch (Exception ex)
             {
-                AddItem(ChatItem.System("Could not load this chat."));
+                AddItem(new SystemMessage("Could not load this chat."));
                 System.Diagnostics.Debug.WriteLine(ex);
             }
         }
@@ -469,20 +853,25 @@ namespace Zypher
                 string name = null;
                 byte[] picture = null;
 
-                if (!_isGroup)
+                if (!isGroup)
                 {
-                    if (string.IsNullOrEmpty(_otherUser)) return;
-                    ProfileInfo info = await ProfileCache.GetAsync(_otherUser);
+                    if (string.IsNullOrEmpty(otherUser))
+                        return;
+                    ProfileInfo info = await ProfileCache.GetAsync(otherUser);
                     name = info.Display;
                     picture = info.Avatar;
                 }
                 else
                 {
-                    string reply = await UserSession.Connection.RequestAsync("GINFO|" + _conversationId);
-                    if (reply == null || !reply.StartsWith("GINFO|")) return;
-                    string[] f = reply.Substring(6).Split((char)9);
-                    if (f.Length > 0) name = f[0];
-                    if (f.Length > 2 && f[2].Length > 0) picture = Convert.FromBase64String(f[2]);
+                    // GINFO|name<TAB>bio<TAB>picture<TAB>creator<TAB>members
+                    string reply = await UserSession.Connection.RequestAsync("GINFO|" + conversationId);
+                    if (reply == null || !reply.StartsWith("GINFO|"))
+                        return;
+                    string[] f = reply.Substring(6).Split('\t');
+                    if (f.Length > 0)
+                        name = f[0];
+                    if (f.Length > 2 && f[2].Length > 0)
+                        picture = Convert.FromBase64String(f[2]);
                 }
 
                 if (!string.IsNullOrEmpty(name))
@@ -490,9 +879,10 @@ namespace Zypher
                     TitleLabel.Text = name;
                     AvatarLabel.Text = name.Substring(0, 1).ToUpperInvariant();
                 }
+
                 if (picture != null)
                 {
-                    HeaderPhoto.Source = ImageSource.FromStream(() => new MemoryStream(picture));
+                    HeaderPhoto.Source = ChatItem.PictureFromBytes(picture);
                     HeaderPhoto.IsVisible = true;
                     AvatarLabel.IsVisible = false;
                 }
@@ -513,7 +903,7 @@ namespace Zypher
         {
             try
             {
-                await UserSession.Connection.SendLineAsync("READ|" + _conversationId);
+                await UserSession.Connection.SendLineAsync("READ|" + conversationId);
             }
             catch (Exception ex)
             {
@@ -521,333 +911,440 @@ namespace Zypher
             }
         }
 
-        // ---------- lines coming from the server ----------
+        private async Task ReloadChatAsync()
+        {
+            items.Clear();
+            byCipher.Clear();
+            polls.Clear();
+            await LoadHistoryAsync();
+        }
+
+        // Called by the HomePage when the server is back after being offline.
+        public Task ReloadAsync()
+        {
+            return ReloadChatAsync();
+        }
+
+        private void OnConnectionLost()
+        {
+            MainThread.BeginInvokeOnMainThread(ShowConnectionLost);
+        }
+
+        private void ShowConnectionLost()
+        {
+            if (UserSession.SessionToken != null)
+                AddItem(new SystemMessage("Server offline. Text messages now go straight to people in this chat who are on the same Wi-Fi."));
+            else
+                AddItem(new SystemMessage("Connection to the server was lost. Log out and log in again."));
+        }
+
+        private async Task ChatWasDeletedAsync()
+        {
+            await DisplayAlert("Chat deleted", "This chat was deleted.", "OK");
+            RaiseClosed();
+        }
+
+        // =================== LINES FROM THE SERVER ===================
 
         // Every line from the server arrives here (the HomePage passes it on, on the main thread).
+        // The second part of every line is the chat number; lines of other chats are ignored.
         public void HandleLine(string line)
         {
             if (line.StartsWith("SYS|"))
-            {
-                AddItem(ChatItem.System(line.Substring(4)));
-            }
+                AddItem(new SystemMessage(line.Substring(4)));
             else if (line.StartsWith("TYP|"))
-            {
-                // TYP|chat|user
-                string[] parts = line.Split('|', 3);
-                if (parts.Length == 3 && parts[1] == _conversationId.ToString())
-                    ShowTyping(parts[2]);
-            }
+                OnTypingLine(line.Split('|', 3));
             else if (line.StartsWith("SEEN|"))
-            {
-                // SEEN|chat|user|lastMessageId
-                string[] parts = line.Split('|', 4);
-                if (parts.Length == 4 && parts[1] == _conversationId.ToString() && long.TryParse(parts[3], out long last))
-                {
-                    if (!_lastRead.TryGetValue(parts[2], out long old) || last > old)
-                        _lastRead[parts[2]] = last;
-                    RefreshSeen();
-                }
-            }
+                OnSeenLine(line.Split('|', 4));
             else if (line.StartsWith("DEL|"))
-            {
-                // DEL|chat|messageId
-                string[] parts = line.Split('|', 3);
-                if (parts.Length == 3 && parts[1] == _conversationId.ToString() && long.TryParse(parts[2], out long id))
-                {
-                    ChatItem gone = _items.FirstOrDefault(i => i.Id == id);
-                    if (gone != null)
-                    {
-                        _items.Remove(gone);
-                        RecomputeRuns();
-                        RefreshSeen();
-                    }
-                }
-            }
+                OnDeleteLine(line.Split('|', 3));
             else if (line.StartsWith("GONE|"))
-            {
-                string[] parts = line.Split('|', 2);
-                if (parts.Length == 2 && parts[1] == _conversationId.ToString())
-                    _ = ChatWasDeletedAsync();
-            }
+                OnGoneLine(line.Split('|', 2));
             else if (line.StartsWith("TTL|"))
-            {
-                // TTL|chat|seconds : somebody changed the disappearing-messages timer
-                string[] parts = line.Split('|', 3);
-                if (parts.Length == 3 && parts[1] == _conversationId.ToString() && int.TryParse(parts[2], out int secs))
-                    ApplyTimer(secs, announce: true);
-            }
+                OnTimerLine(line.Split('|', 3));
             else if (line.StartsWith("ONCE|") || line.StartsWith("HISTONCE|"))
-            {
-                // ONCE|chat|id|sender|pending  : a view-once photo (the photo itself is only sent when it is opened)
-                string[] parts = line.Split('|', 5);
-                if (parts.Length != 5 || parts[1] != _conversationId.ToString()) return;
-                if (!long.TryParse(parts[2], out long id)) return;
-
-                ChatItem once = ChatItem.Create(parts[3], id, "", null);
-                once.SetOnce(parts[4]);
-                AddItem(once);
-
-                if (line.StartsWith("ONCE|") && !once.IsMine)
-                {
-                    _typingVersion++;
-                    SubtitleLabel.Text = _baseSubtitle;
-                    _ = MarkReadAsync();
-                }
-            }
+                OnViewOnceLine(line.Split('|', 5), line.StartsWith("ONCE|"));
             else if (line.StartsWith("VIEWED|"))
-            {
-                // VIEWED|chat|id|user : somebody opened a view-once photo
-                string[] parts = line.Split('|', 4);
-                if (parts.Length == 4 && parts[1] == _conversationId.ToString() && long.TryParse(parts[2], out long id))
-                {
-                    ChatItem target = _items.FirstOrDefault(i => i.Id == id);
-                    bool me = string.Equals(parts[3], UserSession.Username, StringComparison.OrdinalIgnoreCase);
-                    if (target != null && target.IsOnce && (target.IsMine || me))
-                        target.SetOnce("opened");
-                }
-            }
+                OnViewedLine(line.Split('|', 4));
             else if (line.StartsWith("KEYS|"))
-            {
-                // Somebody locked a copy of this chat's key for me: forget the old state and load the chat again.
-                string[] parts = line.Split('|', 2);
-                if (parts.Length == 2 && parts[1] == _conversationId.ToString() && !ChatCrypto.HasCachedKey(_conversationId))
-                    _ = ReloadChatAsync();
-            }
-            else if (line.StartsWith("GAME|"))
-            {
-                // Format: GAME|chat|sender|ENC1:...   (a live drawing stroke; see GameChannel.cs)
-                string[] parts = line.Split('|', 4);
-                if (parts.Length != 4 || parts[1] != _conversationId.ToString()) return;
-                string payload = ChatCrypto.DecryptText(_conversationId, parts[3]);
-                if (string.IsNullOrEmpty(payload)) return;
-
-                if (payload.StartsWith("INK|") || payload == "INKCLEAR")
-                    _ink.OnRemote(parts[2], payload);            // somebody draws on the chat
-            }
+                OnKeysLine(line.Split('|', 2));
+            else if (line.StartsWith("DRAW|"))
+                OnDrawLine(line.Split('|', 4));
             else if (line.StartsWith("GUPD|"))
-            {
-                string[] parts = line.Split('|', 2);
-                if (parts.Length == 2 && parts[1] == _conversationId.ToString())
-                    _ = LoadHeaderAsync();
-            }
+                OnGroupUpdateLine(line.Split('|', 2));
             else if (line.StartsWith("POLL|") || line.StartsWith("HISTPOLL|"))
-            {
-                // POLL|chat|id|sender|ENC1:...
-                string[] parts = line.Split('|', 5);
-                if (parts.Length != 5 || parts[1] != _conversationId.ToString()) return;
-                if (!long.TryParse(parts[2], out long id) || _polls.ContainsKey(id)) return;
-                string plain = ChatCrypto.DecryptText(_conversationId, parts[4]);
-                ChatItem poll = plain == null
-                    ? ChatItem.Create(parts[3], id, LockedText, null)
-                    : ChatItem.CreatePoll(parts[3], id, plain);
-                if (poll.IsPoll) _polls[id] = poll;
-                AddItem(poll);
-            }
+                OnPollLine(line.Split('|', 5));
             else if (line.StartsWith("PVOTE|"))
+                OnVoteLine(line.Split('|'));
+            else if (line.StartsWith("MSG|") || line.StartsWith("HIST|"))
+                OnTextLine(line.Split('|', 5), line.StartsWith("MSG|"));
+            else if (line.StartsWith("IMG|") || line.StartsWith("HISTIMG|"))
+                OnPhotoLine(line.Split('|', 5), line.StartsWith("IMG|"));
+            else if (line.StartsWith("GIF|") || line.StartsWith("HISTGIF|"))
+                OnGifLine(line.Split('|', 5), line.StartsWith("GIF|"));
+        }
+
+        // Is this line about this chat? (parts[1] is the chat number)
+        private bool IsThisChat(string[] parts, int length)
+        {
+            return parts.Length == length && parts[1] == conversationId.ToString();
+        }
+
+        // The message on screen with this number, or null.
+        private ChatItem FindItem(long id)
+        {
+            foreach (ChatItem item in items)
             {
-                // PVOTE|chat|pollId|user|choice
-                string[] parts = line.Split('|');
-                if (parts.Length != 5 || parts[1] != _conversationId.ToString()) return;
-                if (long.TryParse(parts[2], out long pollId) && int.TryParse(parts[4], out int choice) &&
-                    _polls.TryGetValue(pollId, out ChatItem poll))
-                    poll.SetVote(parts[3], choice);
+                if (item.Id == id)
+                    return item;
             }
-            else if (line.StartsWith("GIF|") || line.StartsWith("HISTGIF|") ||
-                     line.StartsWith("IMG|") || line.StartsWith("HISTIMG|") ||
-                     line.StartsWith("MSG|") || line.StartsWith("HIST|"))
+            return null;
+        }
+
+        // TYP|chat|user : somebody is typing
+        private void OnTypingLine(string[] parts)
+        {
+            if (IsThisChat(parts, 3))
+                ShowTyping(parts[2]);
+        }
+
+        // SEEN|chat|user|lastMessageId : somebody read the chat up to that message
+        private void OnSeenLine(string[] parts)
+        {
+            long last;
+            if (!IsThisChat(parts, 4) || !long.TryParse(parts[3], out last))
+                return;
+
+            string user = parts[2];
+            if (!lastRead.ContainsKey(user) || last > lastRead[user])
+                lastRead[user] = last;
+            RefreshSeen();
+        }
+
+        // DEL|chat|messageId : a message was deleted
+        private void OnDeleteLine(string[] parts)
+        {
+            long id;
+            if (!IsThisChat(parts, 3) || !long.TryParse(parts[2], out id))
+                return;
+
+            ChatItem gone = FindItem(id);
+            if (gone != null)
             {
-                // Format: TYPE|chat|id|sender|content
-                string[] parts = line.Split('|', 5);
-                if (parts.Length != 5 || parts[1] != _conversationId.ToString()) return;   // other chat
-                if (!long.TryParse(parts[2], out long id)) return;
-                string sender = parts[3], content = parts[4];
-
-                ChatItem item;
-                if (line.StartsWith("GIF|") || line.StartsWith("HISTGIF|"))
-                {
-                    string url = ChatCrypto.DecryptText(_conversationId, content);
-                    if (url == null)
-                    {
-                        item = ChatItem.Create(sender, id, ChatCrypto.IsTampered(_conversationId, content) ? TamperedText : LockedText, null);
-                    }
-                    else
-                    {
-                        if (!IsGiphyLink(url)) return;
-                        item = ChatItem.Create(sender, id, "", ImageSource.FromUri(new Uri(url)));
-                    }
-                }
-                else if (line.StartsWith("IMG|") || line.StartsWith("HISTIMG|"))
-                {
-                    byte[] bytes = null;
-                    if (ChatCrypto.IsEncrypted(content))
-                    {
-                        bytes = ChatCrypto.DecryptBytes(_conversationId, content);
-                    }
-                    else
-                    {
-                        try { bytes = Convert.FromBase64String(content); }   // old photo, never encrypted
-                        catch { return; }
-                    }
-                    item = bytes == null
-                        ? ChatItem.Create(sender, id, ChatCrypto.IsTampered(_conversationId, content) ? TamperedText : LockedText, null)
-                        : ChatItem.Create(sender, id, "", ChatItem.PictureFromBytes(bytes));
-                }
-                else
-                {
-                    // Already on screen (sent over the local network while the server was offline)?
-                    if (_byCipher.TryGetValue(content, out ChatItem same))
-                    {
-                        if (same.Id == 0 && id > 0) same.SetId(id);   // now it has its number from the server
-                        return;
-                    }
-                    string plain = ChatCrypto.DecryptText(_conversationId, content);
-                    string shown = plain ?? (ChatCrypto.IsTampered(_conversationId, content) ? TamperedText : LockedText);
-                    item = ChatItem.Create(sender, id, shown, null);
-                    _byCipher[content] = item;
-                }
-
-                AddItem(item);
-
-                // A live message from somebody else while this chat is open: they have just been read.
-                bool live = line.StartsWith("MSG|") || line.StartsWith("IMG|") || line.StartsWith("GIF|");
-                if (live && !item.IsMine)
-                {
-                    _typingVersion++;
-                    SubtitleLabel.Text = _baseSubtitle;
-                    _ = MarkReadAsync();
-                }
+                items.Remove(gone);
+                RecomputeRuns();
+                RefreshSeen();
             }
         }
 
-        // ---------- disappearing messages ----------
+        // GONE|chat : the whole chat was deleted
+        private void OnGoneLine(string[] parts)
+        {
+            if (IsThisChat(parts, 2))
+            {
+                Task show = ChatWasDeletedAsync();
+            }
+        }
 
-        private static string TimerName(int seconds) =>
-            seconds == 10 ? "10 seconds" : seconds == 60 ? "1 minute" : seconds == 3600 ? "1 hour" : seconds == 86400 ? "1 day" : seconds + " seconds";
+        // TTL|chat|seconds : somebody changed the disappearing-messages timer
+        private void OnTimerLine(string[] parts)
+        {
+            int seconds;
+            if (IsThisChat(parts, 3) && int.TryParse(parts[2], out seconds))
+                ApplyTimer(seconds, true);
+        }
 
-        // Remembers the timer, shows it under the chat name, and (when it was just changed) tells everybody in the chat.
+        // ONCE|chat|id|sender|pending : a view-once photo (the photo itself is only sent when it is opened)
+        private void OnViewOnceLine(string[] parts, bool live)
+        {
+            long id;
+            if (!IsThisChat(parts, 5) || !long.TryParse(parts[2], out id))
+                return;
+
+            ViewOnceMessage once = new ViewOnceMessage(parts[3], id, parts[4]);
+            AddItem(once);
+            if (live && !once.IsMine)
+                ReadNewMessage();
+        }
+
+        // VIEWED|chat|id|user : somebody opened a view-once photo
+        private void OnViewedLine(string[] parts)
+        {
+            long id;
+            if (!IsThisChat(parts, 4) || !long.TryParse(parts[2], out id))
+                return;
+
+            ViewOnceMessage photo = FindItem(id) as ViewOnceMessage;
+            bool me = string.Equals(parts[3], UserSession.Username, StringComparison.OrdinalIgnoreCase);
+            if (photo != null && (photo.IsMine || me))
+                photo.MarkOpened();
+        }
+
+        // KEYS|chat : somebody locked a copy of this chat's key for me. Load the chat again with it.
+        private void OnKeysLine(string[] parts)
+        {
+            if (IsThisChat(parts, 2) && !ChatCrypto.HasCachedKey(conversationId))
+            {
+                Task reload = ReloadChatAsync();
+            }
+        }
+
+        // DRAW|chat|sender|ENC1:... : a live drawing line from somebody (see Ink.cs)
+        private void OnDrawLine(string[] parts)
+        {
+            if (!IsThisChat(parts, 4))
+                return;
+
+            string payload = ChatCrypto.DecryptText(conversationId, parts[3]);
+            if (string.IsNullOrEmpty(payload))
+                return;
+            if (payload.StartsWith("INK|") || payload == "INKCLEAR")
+                ink.OnRemote(parts[2], payload);
+        }
+
+        // GUPD|chat : the group's name or picture changed
+        private void OnGroupUpdateLine(string[] parts)
+        {
+            if (IsThisChat(parts, 2))
+            {
+                Task load = LoadHeaderAsync();
+            }
+        }
+
+        // POLL|chat|id|sender|ENC1:...
+        private void OnPollLine(string[] parts)
+        {
+            long id;
+            if (!IsThisChat(parts, 5) || !long.TryParse(parts[2], out id) || polls.ContainsKey(id))
+                return;
+
+            string plain = ChatCrypto.DecryptText(conversationId, parts[4]);
+            if (plain == null)
+            {
+                AddItem(new TextMessage(parts[3], id, LockedText));
+                return;
+            }
+
+            PollMessage poll = new PollMessage(parts[3], id, plain);
+            polls[id] = poll;
+            AddItem(poll);
+        }
+
+        // PVOTE|chat|pollId|user|choice
+        private void OnVoteLine(string[] parts)
+        {
+            long pollId;
+            int choice;
+            if (!IsThisChat(parts, 5) || !long.TryParse(parts[2], out pollId) || !int.TryParse(parts[4], out choice))
+                return;
+            if (polls.ContainsKey(pollId))
+                polls[pollId].SetVote(parts[3], choice);
+        }
+
+        // What to show when a message can't be unlocked.
+        private string CantUnlockText(string content)
+        {
+            if (ChatCrypto.IsTampered(conversationId, content))
+                return TamperedText;
+            return LockedText;
+        }
+
+        // MSG|chat|id|sender|ENC1:...   (HIST = the same, from the history)
+        private void OnTextLine(string[] parts, bool live)
+        {
+            long id;
+            if (!IsThisChat(parts, 5) || !long.TryParse(parts[2], out id))
+                return;
+            string sender = parts[3];
+            string content = parts[4];
+
+            // Already on screen (sent over the local network while the server was offline)?
+            if (byCipher.ContainsKey(content))
+            {
+                ChatItem same = byCipher[content];
+                if (same.Id == 0 && id > 0)
+                    same.SetId(id);   // now it has its number from the server
+                return;
+            }
+
+            string plain = ChatCrypto.DecryptText(conversationId, content);
+            if (plain == null)
+                plain = CantUnlockText(content);
+
+            TextMessage item = new TextMessage(sender, id, plain);
+            byCipher[content] = item;
+            AddItem(item);
+            if (live && !item.IsMine)
+                ReadNewMessage();
+        }
+
+        // IMG|chat|id|sender|ENC1:...   (the photo's bytes, encrypted)
+        private void OnPhotoLine(string[] parts, bool live)
+        {
+            long id;
+            if (!IsThisChat(parts, 5) || !long.TryParse(parts[2], out id))
+                return;
+            string sender = parts[3];
+            string content = parts[4];
+
+            byte[] bytes = null;
+            if (ChatCrypto.IsEncrypted(content))
+            {
+                bytes = ChatCrypto.DecryptBytes(conversationId, content);
+            }
+            else
+            {
+                try
+                {
+                    bytes = Convert.FromBase64String(content);   // a very old photo, from before encryption
+                }
+                catch
+                {
+                    return;
+                }
+            }
+
+            ChatItem item;
+            if (bytes == null)
+                item = new TextMessage(sender, id, CantUnlockText(content));
+            else
+                item = new PhotoMessage(sender, id, ChatItem.PictureFromBytes(bytes));
+
+            AddItem(item);
+            if (live && !item.IsMine)
+                ReadNewMessage();
+        }
+
+        // GIF|chat|id|sender|ENC1:...   (the GIPHY link, encrypted)
+        private void OnGifLine(string[] parts, bool live)
+        {
+            long id;
+            if (!IsThisChat(parts, 5) || !long.TryParse(parts[2], out id))
+                return;
+            string sender = parts[3];
+            string content = parts[4];
+
+            ChatItem item;
+            string url = ChatCrypto.DecryptText(conversationId, content);
+            if (url == null)
+            {
+                item = new TextMessage(sender, id, CantUnlockText(content));
+            }
+            else
+            {
+                if (!IsGiphyLink(url))
+                    return;
+                item = new PhotoMessage(sender, id, ImageSource.FromUri(new Uri(url)));
+            }
+
+            AddItem(item);
+            if (live && !item.IsMine)
+                ReadNewMessage();
+        }
+
+        // A live message from somebody else while this chat is open: it has just been read.
+        private void ReadNewMessage()
+        {
+            typingVersion++;
+            SubtitleLabel.Text = baseSubtitle;   // they sent it, so they stopped typing
+            Task read = MarkReadAsync();
+        }
+
+        // =================== DISAPPEARING MESSAGES ===================
+
+        private static string TimerName(int seconds)
+        {
+            if (seconds == 10) return "10 seconds";
+            if (seconds == 60) return "1 minute";
+            if (seconds == 3600) return "1 hour";
+            if (seconds == 86400) return "1 day";
+            return seconds + " seconds";
+        }
+
+        // Remembers the timer, shows it under the chat name, and (when it was just changed) writes a line in the chat.
         private void ApplyTimer(int seconds, bool announce)
         {
-            _timer = seconds;
-            _baseSubtitle = seconds > 0 ? _plainSubtitle + "  ·  ⏱ " + TimerName(seconds) : _plainSubtitle;
-            SubtitleLabel.Text = _baseSubtitle;
+            timer = seconds;
+            if (seconds > 0)
+                baseSubtitle = plainSubtitle + "  ·  ⏱ " + TimerName(seconds);
+            else
+                baseSubtitle = plainSubtitle;
+            SubtitleLabel.Text = baseSubtitle;
+
             if (announce)
-                AddItem(ChatItem.System(seconds > 0
-                    ? "Disappearing messages are on: new messages vanish after " + TimerName(seconds) + "."
-                    : "Disappearing messages are off."));
+            {
+                if (seconds > 0)
+                    AddItem(new SystemMessage("Disappearing messages are on: new messages vanish after " + TimerName(seconds) + "."));
+                else
+                    AddItem(new SystemMessage("Disappearing messages are off."));
+            }
         }
 
         private async Task ChooseTimerAsync()
         {
             int[] times = { 0, 10, 60, 3600, 86400 };
             string[] names = { "Off", "10 seconds", "1 minute", "1 hour", "1 day" };
-            var items = new List<SheetItem>();
+
+            List<SheetItem> menu = new List<SheetItem>();
             for (int i = 0; i < times.Length; i++)
-                items.Add(new SheetItem(names[i], times[i] == 0 ? SheetIcon.Off : SheetIcon.Timer,
-                                        detail: times[i] == _timer ? "Now" : null));
-            int pick = await Sheet.ShowAsync("Disappearing messages", items);
-            if (pick < 0) return;
-            int seconds = times[pick];
+            {
+                SheetIcon icon = SheetIcon.Timer;
+                if (times[i] == 0)
+                    icon = SheetIcon.Off;
+                string detail = null;
+                if (times[i] == timer)
+                    detail = "Now";
+                menu.Add(new SheetItem(names[i], icon, false, detail));
+            }
+
+            int pick = await Sheet.ShowAsync("Disappearing messages", menu);
+            if (pick < 0)
+                return;
 
             try
             {
-                string reply = await UserSession.Connection.RequestAsync($"SETTTL|{_conversationId}|{seconds}");
-                if (reply != "OK") AddItem(ChatItem.System(ChatClient.ErrorText(reply)));
-                // On success the server sends TTL| to everybody, including me.
+                string reply = await UserSession.Connection.RequestAsync("SETTTL|" + conversationId + "|" + times[pick]);
+                if (reply != "OK")
+                    AddItem(new SystemMessage(ChatClient.ErrorText(reply)));
+                // If it worked, the server sends TTL| to everybody, me too.
             }
             catch (Exception ex)
             {
-                AddItem(ChatItem.System("Could not change the timer."));
+                AddItem(new SystemMessage("Could not change the timer."));
                 System.Diagnostics.Debug.WriteLine(ex);
             }
         }
 
-        // ---------- view-once photos ----------
+        // =================== PHOTOS ===================
 
-        // The photo is asked for only now, shown on its own, and thrown away when the viewer is closed.
-        private async Task OpenOncePhotoAsync(ChatItem item)
+        // A view-once photo is asked for only now, shown on its own, and thrown away when the viewer is closed.
+        public async Task OpenOncePhotoAsync(ViewOnceMessage item)
         {
             try
             {
-                string reply = await UserSession.Connection.RequestAsync($"VIEWONCE|{_conversationId}|{item.Id}");
+                string reply = await UserSession.Connection.RequestAsync("VIEWONCE|" + conversationId + "|" + item.Id);
                 if (reply == null || !reply.StartsWith("ONCEDATA|"))
                 {
-                    AddItem(ChatItem.System(ChatClient.ErrorText(reply)));
+                    AddItem(new SystemMessage(ChatClient.ErrorText(reply)));
                     return;
                 }
 
-                byte[] bytes = ChatCrypto.DecryptBytes(_conversationId, reply.Substring(9));
+                byte[] bytes = ChatCrypto.DecryptBytes(conversationId, reply.Substring(9));
                 if (bytes == null)
                 {
-                    AddItem(ChatItem.System("This photo can't be unlocked on this device."));
+                    AddItem(new SystemMessage("This photo can't be unlocked on this device."));
                     return;
                 }
 
-                item.SetOnce("opened");
-                OnceImage.Source = ImageSource.FromStream(() => new MemoryStream(bytes));
+                item.MarkOpened();
+                OnceImage.Source = ChatItem.PictureFromBytes(bytes);
                 OnceOverlay.IsVisible = true;
             }
             catch (Exception ex)
             {
-                AddItem(ChatItem.System("Could not open the photo."));
+                AddItem(new SystemMessage("Could not open the photo."));
                 System.Diagnostics.Debug.WriteLine(ex);
             }
-        }
-
-        // ---------- big photo viewer (tap a photo or GIF in the chat) ----------
-
-        private Grid _photoViewer;
-        private Image _photoViewerImage;
-
-        private void ShowPhotoViewer(ImageSource picture)
-        {
-            if (picture == null) return;
-
-            if (_photoViewer == null)
-            {
-                _photoViewerImage = new Image { Aspect = Aspect.AspectFit, IsAnimationPlaying = true, Margin = new Thickness(0, 12) };
-
-                var close = new Button
-                {
-                    Text = "Close",
-                    FontAttributes = FontAttributes.Bold,
-                    TextColor = Theme.OnAccent,
-                    BackgroundColor = Theme.Accent,
-                    CornerRadius = 22,
-                    HeightRequest = 44,
-                    WidthRequest = 160,
-                    HorizontalOptions = LayoutOptions.Center
-                };
-                close.Clicked += (s, e) => HidePhotoViewer();
-
-                _photoViewer = new Grid
-                {
-                    BackgroundColor = Color.FromArgb("#F2121110"),   // dark backdrop in every theme
-                    Padding = new Thickness(16),
-                    IsVisible = false
-                };
-                _photoViewer.RowDefinitions.Add(new RowDefinition(GridLength.Star));
-                _photoViewer.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-                Grid.SetRowSpan(_photoViewer, 4);
-                _photoViewer.Add(_photoViewerImage, 0, 0);
-                _photoViewer.Add(close, 0, 1);
-
-                // Tapping the picture also closes it.
-                var tap = new TapGestureRecognizer();
-                tap.Tapped += (s, e) => HidePhotoViewer();
-                _photoViewerImage.GestureRecognizers.Add(tap);
-
-                ((Grid)Content).Children.Add(_photoViewer);
-            }
-
-            _photoViewerImage.Source = picture;
-            _photoViewer.IsVisible = true;
-        }
-
-        private void HidePhotoViewer()
-        {
-            if (_photoViewer == null) return;
-            _photoViewer.IsVisible = false;
-            _photoViewerImage.Source = null;
         }
 
         private void OnOnceCloseClicked(object sender, EventArgs e)
@@ -856,53 +1353,127 @@ namespace Zypher
             OnceImage.Source = null;      // the photo is gone from memory
         }
 
-        private const string LockedText = "🔒 This message can't be unlocked on this device.";
-        private const string TamperedText = "⚠ This message was changed and can't be trusted.";
+        // The big photo viewer (tap a photo or GIF in the chat). It is made the first time it is needed.
+        private Grid photoViewer;
+        private Image photoViewerImage;
 
-
-        // GIF links must come from GIPHY (the link is checked after decrypting, because the server can't read it).
-        private static bool IsGiphyLink(string url) =>
-            url.Length <= 500 &&
-            Uri.TryCreate(url, UriKind.Absolute, out Uri u) &&
-            u.Scheme == Uri.UriSchemeHttps &&
-            (u.Host == "giphy.com" || u.Host.EndsWith(".giphy.com"));
-
-        private async Task ReloadChatAsync()
+        public void ShowPhotoViewer(ImageSource picture)
         {
-            _items.Clear();
-            _byCipher.Clear();
-            _polls.Clear();
-            await LoadHistoryAsync();
+            if (picture == null)
+                return;
+
+            if (photoViewer == null)
+                BuildPhotoViewer();
+
+            photoViewerImage.Source = picture;
+            photoViewer.IsVisible = true;
         }
 
-        // Called by the HomePage when the server is back after being offline.
-        public Task ReloadAsync() => ReloadChatAsync();
-
-        private void OnConnectionLost()
+        private void BuildPhotoViewer()
         {
-            MainThread.BeginInvokeOnMainThread(() =>
-                AddItem(ChatItem.System(UserSession.SessionToken != null
-                    ? "Server offline. Text messages now go straight to people in this chat who are on the same Wi-Fi."
-                    : "Connection to the server was lost. Log out and log in again.")));
+            photoViewerImage = new Image();
+            photoViewerImage.Aspect = Aspect.AspectFit;
+            photoViewerImage.IsAnimationPlaying = true;
+            photoViewerImage.Margin = new Thickness(0, 12);
+            TapGestureRecognizer tap = new TapGestureRecognizer();
+            tap.Tapped += OnPhotoViewerClose;   // tapping the picture also closes it
+            photoViewerImage.GestureRecognizers.Add(tap);
+
+            Button close = new Button();
+            close.Text = "Close";
+            close.FontAttributes = FontAttributes.Bold;
+            close.TextColor = Theme.OnAccent;
+            close.BackgroundColor = Theme.Accent;
+            close.CornerRadius = 22;
+            close.HeightRequest = 44;
+            close.WidthRequest = 160;
+            close.HorizontalOptions = LayoutOptions.Center;
+            close.Clicked += OnPhotoViewerClose;
+
+            photoViewer = new Grid();
+            photoViewer.BackgroundColor = Color.FromArgb("#F2121110");   // a dark background in every theme
+            photoViewer.Padding = new Thickness(16);
+            photoViewer.IsVisible = false;
+            photoViewer.RowDefinitions.Add(new RowDefinition(GridLength.Star));
+            photoViewer.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            Grid.SetRowSpan(photoViewer, 4);
+            photoViewer.Add(photoViewerImage, 0, 0);
+            photoViewer.Add(close, 0, 1);
+
+            Grid page = (Grid)Content;
+            page.Children.Add(photoViewer);
         }
 
-        private async Task ChatWasDeletedAsync()
+        private void OnPhotoViewerClose(object sender, EventArgs e)
         {
-            await DisplayAlert("Chat deleted", "This chat was deleted.", "OK");
-            Closed?.Invoke();
+            photoViewer.IsVisible = false;
+            photoViewerImage.Source = null;
         }
 
-        // ---------- typing ----------
+        private async void OnPhotoClicked(object sender, EventArgs e)
+        {
+            PhotoButton.IsEnabled = false;
+            try
+            {
+                PickOptions options = new PickOptions();
+                options.PickerTitle = "Choose a photo";
+                options.FileTypes = FilePickerFileType.Images;
+                FileResult file = await FilePicker.Default.PickAsync(options);
+                if (file == null)
+                    return;
+
+                // Make it smaller (in the background, so the screen doesn't freeze).
+                byte[] jpeg;
+                using (Stream stream = await file.OpenReadAsync())
+                {
+                    jpeg = await Task.Run(() => ImageHelper.ShrinkToJpeg(stream));
+                }
+
+                // Look at it (and edit it) first; nothing is sent until the user presses Send.
+                PhotoChoice choice = await PhotoPreviewPage.ShowAsync(Navigation, jpeg);
+                if (choice == null)
+                    return;
+
+                string secret = await ChatCrypto.EncryptBytesAsync(conversationId, choice.Jpeg);
+                if (secret == null)
+                {
+                    AddItem(new SystemMessage("Can't send yet: this chat has no encryption key on your device."));
+                    return;
+                }
+
+                string command = "IMG|";
+                if (choice.ViewOnce)
+                    command = "IMGONCE|";
+                await UserSession.Connection.SendLineAsync(command + conversationId + "|" + secret);
+            }
+            catch (Exception ex)
+            {
+                AddItem(new SystemMessage("Could not send the photo."));
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+            finally
+            {
+                PhotoButton.IsEnabled = true;
+            }
+        }
+
+        // =================== TYPING AND SENDING ===================
 
         private async void ShowTyping(string user)
         {
             try
             {
                 ProfileInfo info = await ProfileCache.GetAsync(user);
-                SubtitleLabel.Text = _isGroup ? info.Display + " is typing..." : "typing...";
-                int version = ++_typingVersion;
+                if (isGroup)
+                    SubtitleLabel.Text = info.Display + " is typing...";
+                else
+                    SubtitleLabel.Text = "typing...";
+
+                typingVersion++;
+                int version = typingVersion;
                 await Task.Delay(3500);
-                if (version == _typingVersion) SubtitleLabel.Text = _baseSubtitle;
+                if (version == typingVersion)   // nothing newer happened in the meantime
+                    SubtitleLabel.Text = baseSubtitle;
             }
             catch (Exception ex)
             {
@@ -913,12 +1484,15 @@ namespace Zypher
         // While I type, tell the others (at most once every 2 seconds).
         private async void OnEntryTextChanged(object sender, TextChangedEventArgs e)
         {
-            if (string.IsNullOrEmpty(e.NewTextValue)) return;
-            if ((DateTime.UtcNow - _lastTypingSent).TotalSeconds < 2) return;
-            _lastTypingSent = DateTime.UtcNow;
+            if (string.IsNullOrEmpty(e.NewTextValue))
+                return;
+            if ((DateTime.UtcNow - lastTypingSent).TotalSeconds < 2)
+                return;
+
+            lastTypingSent = DateTime.UtcNow;
             try
             {
-                await UserSession.Connection.SendLineAsync("TYPING|" + _conversationId);
+                await UserSession.Connection.SendLineAsync("TYPING|" + conversationId);
             }
             catch (Exception ex)
             {
@@ -926,152 +1500,136 @@ namespace Zypher
             }
         }
 
-        // ---------- sending ----------
-
         // The message appears when the server sends it back (so it already has its number).
         private async void OnSendClicked(object sender, EventArgs e)
         {
-            string text = MessageEntry.Text?.Trim();
-            if (string.IsNullOrEmpty(text)) return;
+            string text = Input.TextOf(MessageEntry);
+            if (text == "")
+                return;
 
-            MessageEntry.Text = string.Empty;
+            MessageEntry.Text = "";
             MessageEntry.Focus();
 
             try
             {
                 if (Encoding.UTF8.GetByteCount(text) > 15000)
                 {
-                    AddItem(ChatItem.System("That message is too long."));
+                    AddItem(new SystemMessage("That message is too long."));
                     return;
                 }
-                string secret = await ChatCrypto.EncryptTextAsync(_conversationId, text);
+
+                string secret = await ChatCrypto.EncryptTextAsync(conversationId, text);
                 if (secret == null)
                 {
-                    AddItem(ChatItem.System("Can't send yet: this chat has no encryption key on your device."));
+                    AddItem(new SystemMessage("Can't send yet: this chat has no encryption key on your device."));
                     return;
                 }
+
                 if (LocalNet.Offline)
-                    LocalNet.SendChat(_conversationId, secret);   // server down: straight to the people nearby
+                    LocalNet.SendChat(conversationId, secret);   // the server is down: straight to the people nearby
                 else
-                    await UserSession.Connection.SendChatAsync(_conversationId, secret);
+                    await UserSession.Connection.SendChatAsync(conversationId, secret);
             }
             catch (Exception ex)
             {
-                AddItem(ChatItem.System("Message not sent. Check your connection."));
+                AddItem(new SystemMessage("Message not sent. Check your connection."));
                 System.Diagnostics.Debug.WriteLine(ex);
             }
         }
 
-        private async void OnPhotoClicked(object sender, EventArgs e)
-        {
-            PhotoButton.IsEnabled = false;
-            try
-            {
-                FileResult file = await FilePicker.Default.PickAsync(new PickOptions
-                {
-                    PickerTitle = "Choose a photo",
-                    FileTypes = FilePickerFileType.Images
-                });
-                if (file == null) return;
-
-                byte[] jpeg;
-                await using (Stream stream = await file.OpenReadAsync())
-                    jpeg = await Task.Run(() => ImageHelper.ShrinkToJpeg(stream));
-
-                // Look at it (and edit it) first; nothing is sent until the user presses Send.
-                PhotoChoice choice = await PhotoPreviewPage.ShowAsync(Navigation, jpeg);
-                if (choice == null) return;
-
-                string secret = await ChatCrypto.EncryptBytesAsync(_conversationId, choice.Jpeg);
-                if (secret == null)
-                {
-                    AddItem(ChatItem.System("Can't send yet: this chat has no encryption key on your device."));
-                    return;
-                }
-                string command = choice.ViewOnce ? "IMGONCE|" : "IMG|";
-                await UserSession.Connection.SendLineAsync(command + _conversationId + "|" + secret);
-            }
-            catch (Exception ex)
-            {
-                AddItem(ChatItem.System("Could not send the photo."));
-                System.Diagnostics.Debug.WriteLine(ex);
-            }
-            finally
-            {
-                PhotoButton.IsEnabled = true;
-            }
-        }
-
-        // ---------- draw on the chat ----------
-
-        private InkLayer _ink;
+        // =================== DRAWING ON THE CHAT ===================
 
         private void BuildInk()
         {
-            _ink = new InkLayer(InkView, payload => GameChannel.SendAsync(_conversationId, payload));
-            InkBar.Content = _ink.BuildToolbar(StopInk);
+            ink = new InkLayer(InkView, SendInkAsync);
+            InkBar.Content = ink.BuildToolbar(StopInk);
+        }
+
+        // The drawing layer calls this for every piece of a line it wants to send.
+        private Task<bool> SendInkAsync(string payload)
+        {
+            return DrawChannel.SendAsync(conversationId, payload);
         }
 
         // The pen button: start drawing on top of the messages.
-        private void OnPenClicked(object sender, EventArgs e)
+        private async void OnPenClicked(object sender, EventArgs e)
         {
-            if (!ChatCrypto.HasCachedKey(_conversationId))
+            if (!ChatCrypto.HasCachedKey(conversationId))
             {
-                _ = DisplayAlert("Draw on the chat", "This chat is still locked on your device. Try again in a moment.", "OK");
+                await DisplayAlert("Draw on the chat", "This chat is still locked on your device. Try again in a moment.", "OK");
                 return;
             }
-            _ink.SetDrawing(true);
+            ink.SetDrawing(true);
             PenButton.IsVisible = false;
             InkBar.IsVisible = true;
         }
 
         private void StopInk()
         {
-            _ink.SetDrawing(false);
+            ink.SetDrawing(false);
             InkBar.IsVisible = false;
             PenButton.IsVisible = true;
         }
 
-        // ---------- read receipts ----------
+        // =================== READ RECEIPTS ===================
+
+        // The last of MY messages that has a number up to lastId (null if there is none).
+        private ChatItem LastOfMineUpTo(long lastId)
+        {
+            for (int i = items.Count - 1; i >= 0; i--)
+            {
+                ChatItem item = items[i];
+                if (item.IsMine && item.Id > 0 && item.Id <= lastId)
+                    return item;
+            }
+            return null;
+        }
 
         // Puts each person's tiny picture under the last of MY messages that they have read.
         private async void RefreshSeen()
         {
-            int version = ++_seenVersion;
+            seenVersion++;
+            int version = seenVersion;
             try
             {
-                var perItem = new Dictionary<ChatItem, List<SeenAvatar>>();
+                Dictionary<ChatItem, List<SeenAvatar>> perItem = new Dictionary<ChatItem, List<SeenAvatar>>();
 
-                foreach (var pair in _lastRead.ToList())
+                // A copy of the names, because lastRead may change during the awaits below.
+                List<string> users = new List<string>(lastRead.Keys);
+                foreach (string user in users)
                 {
-                    if (string.Equals(pair.Key, UserSession.Username, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (string.Equals(user, UserSession.Username, StringComparison.OrdinalIgnoreCase))
+                        continue;
 
-                    long lastRead = pair.Value;
-                    ChatItem target = _items.LastOrDefault(i => i.IsMine && i.Id > 0 && i.Id <= lastRead);
-                    if (target == null) continue;
+                    ChatItem target = LastOfMineUpTo(lastRead[user]);
+                    if (target == null)
+                        continue;
 
-                    ProfileInfo info = await ProfileCache.GetAsync(pair.Key);
-                    var avatar = new SeenAvatar
-                    {
-                        Initial = string.IsNullOrEmpty(info.Display) ? "?" : info.Display.Substring(0, 1).ToUpperInvariant(),
-                        Picture = info.Avatar == null ? null : ChatItem.PictureFromBytes(info.Avatar)
-                    };
+                    ProfileInfo info = await ProfileCache.GetAsync(user);
+                    SeenAvatar avatar = new SeenAvatar();
+                    if (string.IsNullOrEmpty(info.Display))
+                        avatar.Initial = "?";
+                    else
+                        avatar.Initial = info.Display.Substring(0, 1).ToUpperInvariant();
+                    if (info.Avatar != null)
+                        avatar.Picture = ChatItem.PictureFromBytes(info.Avatar);
 
-                    if (!perItem.TryGetValue(target, out var list))
-                    {
-                        list = new List<SeenAvatar>();
-                        perItem[target] = list;
-                    }
-                    list.Add(avatar);
+                    if (!perItem.ContainsKey(target))
+                        perItem[target] = new List<SeenAvatar>();
+                    perItem[target].Add(avatar);
                 }
 
-                if (version != _seenVersion) return;   // a newer refresh is already running
+                if (version != seenVersion)
+                    return;   // a newer refresh is already running
 
-                foreach (ChatItem item in _items)
+                foreach (ChatItem item in items)
                 {
-                    if (!item.IsMine) continue;
-                    if (perItem.TryGetValue(item, out var list)) item.SetSeenBy(list);
-                    else if (item.HasSeen) item.SetSeenBy(new List<SeenAvatar>());
+                    if (!item.IsMine)
+                        continue;
+                    if (perItem.ContainsKey(item))
+                        item.SetSeenBy(perItem[item]);
+                    else if (item.HasSeen)
+                        item.SetSeenBy(new List<SeenAvatar>());
                 }
             }
             catch (Exception ex)
@@ -1080,92 +1638,103 @@ namespace Zypher
             }
         }
 
-        // ---------- delete a message / delete the chat ----------
+        // =================== CLICKS ON MESSAGES ===================
 
-        // Tap one of MY messages to delete it (for everybody, for good).
-        // Left click on a message: a photo or GIF opens big at once; somebody's view-once photo opens (once).
+        // A left click on a message. Every kind of message knows what a tap does (TextMessage: nothing,
+        // PhotoMessage: open it big, ViewOnceMessage: open it once, PollMessage: vote). No "if photo / if poll" here.
         private async void OnBubbleTapped(object sender, EventArgs e)
         {
-            if ((sender as BindableObject)?.BindingContext is not ChatItem item) return;
-
-            if (item.IsOnce)
-            {
-                if (!item.IsMine && item.OnceState != "opened" && item.Id > 0)
-                    await OpenOncePhotoAsync(item);
-                return;
-            }
-
-            if (item.IsPoll) { await VoteAsync(item); return; }
-            if (item.IsImage) ShowPhotoViewer(item.Picture);
+            BindableObject bubble = (BindableObject)sender;
+            ChatItem item = bubble.BindingContext as ChatItem;
+            if (item != null)
+                await item.OnTappedAsync(this);
         }
 
-        // Each message bubble gets a right-click menu: the same themed pop-up as the chat menu (Sheet.cs).
-        // The right-click listener is added once per bubble. Bubbles are reused while scrolling,
-        // so the message is read from the bubble only at the moment of the click.
+        // Each message bubble gets a right-click menu (the themed pop-up from Sheet.cs).
+        // Bubbles are reused while scrolling, so the right-click listener is added only once per bubble,
+        // and the message is read from the bubble at the moment of the click.
         private void OnBubbleContextChanged(object sender, EventArgs e)
         {
-            if (sender is not Border border) return;
-            if (border.GestureRecognizers.OfType<TapGestureRecognizer>().Any(t => t.Buttons == ButtonsMask.Secondary)) return;
+            Border border = sender as Border;
+            if (border == null)
+                return;
 
-            var rightClick = new TapGestureRecognizer { Buttons = ButtonsMask.Secondary };
-            rightClick.Tapped += async (s, ev) =>
+            foreach (IGestureRecognizer gesture in border.GestureRecognizers)
             {
-                if (border.BindingContext is ChatItem item && !item.IsSystem)
-                    await ShowMessageMenuAsync(item);
-            };
+                TapGestureRecognizer tap = gesture as TapGestureRecognizer;
+                if (tap != null && tap.Buttons == ButtonsMask.Secondary)
+                    return;   // this bubble already has one
+            }
+
+            TapGestureRecognizer rightClick = new TapGestureRecognizer();
+            rightClick.Buttons = ButtonsMask.Secondary;
+            rightClick.Tapped += OnBubbleRightClicked;
             border.GestureRecognizers.Add(rightClick);
+        }
+
+        private async void OnBubbleRightClicked(object sender, TappedEventArgs e)
+        {
+            BindableObject bubble = (BindableObject)sender;
+            ChatItem item = bubble.BindingContext as ChatItem;
+            if (item != null && !item.IsSystem)
+                await ShowMessageMenuAsync(item);
         }
 
         private async Task ShowMessageMenuAsync(ChatItem item)
         {
-            const int pickRemindMe = 0, pickRemindAll = 1, pickDelete = 2;
-            var items = new List<SheetItem>();
-            var actions = new List<int>();   // which action each row in the menu is
+            const int RemindMe = 0, RemindAll = 1, Delete = 2;
+            List<SheetItem> menu = new List<SheetItem>();
+            List<int> actions = new List<int>();   // what each row of the menu does
 
-            if (item.IsText && !item.IsOnce)
+            if (item.CanRemind)
             {
-                items.Add(new SheetItem("Remind me...", SheetIcon.Bell));
-                actions.Add(pickRemindMe);
-                items.Add(new SheetItem(_isGroup ? "Remind the whole group..." : "Remind both of us...",
-                                        _isGroup ? SheetIcon.Group : SheetIcon.Person));
-                actions.Add(pickRemindAll);
+                menu.Add(new SheetItem("Remind me...", SheetIcon.Bell));
+                actions.Add(RemindMe);
+                if (isGroup)
+                    menu.Add(new SheetItem("Remind the whole group...", SheetIcon.Group));
+                else
+                    menu.Add(new SheetItem("Remind both of us...", SheetIcon.Person));
+                actions.Add(RemindAll);
             }
             if (item.IsMine)
             {
-                items.Add(new SheetItem("Delete message", SheetIcon.Trash, danger: true, detail: "Deleted for everyone"));
-                actions.Add(pickDelete);
+                menu.Add(new SheetItem("Delete message", SheetIcon.Trash, true, "Deleted for everyone"));
+                actions.Add(Delete);
             }
-            if (items.Count == 0) return;
+            if (menu.Count == 0)
+                return;
 
             // The title is the start of the message, so you can see which one you clicked.
-            string title = item.IsText && !item.IsOnce && !string.IsNullOrWhiteSpace(item.Text)
-                ? item.Text.Replace('\n', ' ')
-                : "Message";
+            string title = item.MenuTitle;
+            if (string.IsNullOrWhiteSpace(title))
+                title = "Message";
 
-            int pick = await Sheet.ShowAsync(title, items);
-            if (pick < 0) return;
+            int pick = await Sheet.ShowAsync(title, menu);
+            if (pick < 0)
+                return;
 
-            switch (actions[pick])
-            {
-                case pickRemindMe: await RemindAsync(item, everyone: false); break;
-                case pickRemindAll: await RemindAsync(item, everyone: true); break;
-                case pickDelete: await DeleteMessageAsync(item); break;
-            }
+            if (actions[pick] == RemindMe)
+                await RemindAsync(item, false);
+            else if (actions[pick] == RemindAll)
+                await RemindAsync(item, true);
+            else if (actions[pick] == Delete)
+                await DeleteMessageAsync(item);
         }
 
         private async Task DeleteMessageAsync(ChatItem item)
         {
-            if (item.Id <= 0) return;
+            if (item.Id <= 0)
+                return;
             try
             {
-                string reply = await UserSession.Connection.RequestAsync($"DELMSG|{_conversationId}|{item.Id}");
+                string reply = await UserSession.Connection.RequestAsync("DELMSG|" + conversationId + "|" + item.Id);
                 if (reply != "OK")
-                    AddItem(ChatItem.System(ChatClient.ErrorText(reply)));
-                // On success the server sends DEL| and the message disappears.
+                    AddItem(new SystemMessage(ChatClient.ErrorText(reply)));
+                // If it worked, the server sends DEL| and the message disappears.
             }
             catch (Exception ex)
             {
-                AddItem(ChatItem.System("Could not delete the message."));
+                AddItem(new SystemMessage("Could not delete the message."));
                 System.Diagnostics.Debug.WriteLine(ex);
             }
         }
@@ -1173,75 +1742,90 @@ namespace Zypher
         // Tap somebody's picture or name next to a message: opens their profile (mine opens my own).
         private async void OnPersonTapped(object sender, EventArgs e)
         {
-            if ((sender as BindableObject)?.BindingContext is not ChatItem item) return;
-            if (item.IsSystem || string.IsNullOrEmpty(item.Username)) return;
+            BindableObject view = (BindableObject)sender;
+            ChatItem item = view.BindingContext as ChatItem;
+            if (item == null || item.IsSystem || string.IsNullOrEmpty(item.Username))
+                return;
 
             if (item.IsMine)
-                await Navigation.PushAsync(new ProfilePage());
+                await Navigation.PushAsync(new ProfilePage(null, false));
             else
-                await Navigation.PushAsync(new ProfilePage(item.Username));
+                await Navigation.PushAsync(new ProfilePage(item.Username, false));
         }
 
-        // The three-dots button at the top right.
+        // =================== THE MENU AT THE TOP ===================
+
+        // The three-dots button at the top right: the themed pop-up menu (Sheet.cs).
         private async void OnMenuClicked(object sender, EventArgs e)
         {
-            // The themed pop-up menu (Sheet.cs), with a small drawing next to every option.
-            const int pickSearch = 0, pickPoll = 1, pickInfo = 2, pickTimer = 3, pickDelete = 4;
-            var items = new List<SheetItem>
-            {
-                new SheetItem("Search in this chat", SheetIcon.Search),
-                new SheetItem("New poll", SheetIcon.Poll),
-                new SheetItem(_isGroup ? "Group info" : "View profile", _isGroup ? SheetIcon.Group : SheetIcon.Person),
-                new SheetItem("Disappearing messages", SheetIcon.Timer, detail: _timer > 0 ? "On  ·  " + TimerName(_timer) : "Off"),
-                new SheetItem(_isGroup ? "Delete group" : "Delete chat", SheetIcon.Trash, danger: true)
-            };
-            int choice = await Sheet.ShowAsync(TitleLabel.Text, items);
+            const int MenuSearch = 0, MenuPoll = 1, MenuInfo = 2, MenuTimer = 3, MenuDelete = 4;
 
-            if (choice == pickSearch)
-            {
-                await Navigation.PushAsync(new SearchPage(_conversationId, TitleLabel.Text));
-            }
-            else if (choice == pickPoll)
-            {
+            List<SheetItem> menu = new List<SheetItem>();
+            menu.Add(new SheetItem("Search in this chat", SheetIcon.Search));
+            menu.Add(new SheetItem("New poll", SheetIcon.Poll));
+            if (isGroup)
+                menu.Add(new SheetItem("Group info", SheetIcon.Group));
+            else
+                menu.Add(new SheetItem("View profile", SheetIcon.Person));
+            if (timer > 0)
+                menu.Add(new SheetItem("Disappearing messages", SheetIcon.Timer, false, "On  ·  " + TimerName(timer)));
+            else
+                menu.Add(new SheetItem("Disappearing messages", SheetIcon.Timer, false, "Off"));
+            if (isGroup)
+                menu.Add(new SheetItem("Delete group", SheetIcon.Trash, true));
+            else
+                menu.Add(new SheetItem("Delete chat", SheetIcon.Trash, true));
+
+            int choice = await Sheet.ShowAsync(TitleLabel.Text, menu);
+
+            if (choice == MenuSearch)
+                await Navigation.PushAsync(new SearchPage(conversationId, TitleLabel.Text));
+            else if (choice == MenuPoll)
                 await CreatePollAsync();
-            }
-            else if (choice == pickInfo)
-            {
+            else if (choice == MenuInfo)
                 await OpenInfoAsync();
-            }
-            else if (choice == pickTimer)
-            {
+            else if (choice == MenuTimer)
                 await ChooseTimerAsync();
-            }
-            else if (choice == pickDelete)
-            {
-                bool sure = _isGroup
-                    ? await DisplayAlert("Delete group",
-                        "If you delete this group you will be removed from it. It is only deleted for you; the other members keep the group.",
-                        "Delete", "Cancel")
-                    : await DisplayAlert("Delete chat",
-                        "This permanently deletes the chat and all of its messages for everyone. It can't be undone.",
-                        "Delete", "Cancel");
-                if (!sure) return;
+            else if (choice == MenuDelete)
+                await DeleteThisChatAsync();
+        }
 
-                try
-                {
-                    string reply = await UserSession.Connection.RequestAsync(
-                        _isGroup ? $"LEAVEGROUP|{_conversationId}" : $"DELCHAT|{_conversationId}");
-                    if (reply == "OK")
-                        Closed?.Invoke();
-                    else
-                        await DisplayAlert("Could not delete", ChatClient.ErrorText(reply), "OK");
-                }
-                catch (Exception ex)
-                {
-                    await DisplayAlert("Could not delete", "Could not reach the server.", "OK");
-                    System.Diagnostics.Debug.WriteLine(ex);
-                }
+        private async Task DeleteThisChatAsync()
+        {
+            bool sure;
+            if (isGroup)
+                sure = await DisplayAlert("Delete group",
+                    "If you delete this group you will be removed from it. It is only deleted for you; the other members keep the group.",
+                    "Delete", "Cancel");
+            else
+                sure = await DisplayAlert("Delete chat",
+                    "This permanently deletes the chat and all of its messages for everyone. It can't be undone.",
+                    "Delete", "Cancel");
+            if (!sure)
+                return;
+
+            try
+            {
+                string command;
+                if (isGroup)
+                    command = "LEAVEGROUP|" + conversationId;
+                else
+                    command = "DELCHAT|" + conversationId;
+
+                string reply = await UserSession.Connection.RequestAsync(command);
+                if (reply == "OK")
+                    RaiseClosed();
+                else
+                    await DisplayAlert("Could not delete", ChatClient.ErrorText(reply), "OK");
+            }
+            catch (Exception ex)
+            {
+                await DisplayAlert("Could not delete", "Could not reach the server.", "OK");
+                System.Diagnostics.Debug.WriteLine(ex);
             }
         }
 
-        // Tap the name or picture at the top: profile (direct chat) or group info (group).
+        // Tap the name or picture at the top: the profile (direct chat) or the group info (group).
         private async void OnHeaderTapped(object sender, EventArgs e)
         {
             await OpenInfoAsync();
@@ -1249,120 +1833,184 @@ namespace Zypher
 
         private async Task OpenInfoAsync()
         {
-            if (_isGroup)
-                await Navigation.PushAsync(new GroupPage(_conversationId));
-            else if (!string.IsNullOrEmpty(_otherUser))
-                await Navigation.PushAsync(new ProfilePage(_otherUser));
+            if (isGroup)
+                await Navigation.PushAsync(new GroupPage(conversationId));
+            else if (!string.IsNullOrEmpty(otherUser))
+                await Navigation.PushAsync(new ProfilePage(otherUser, false));
         }
 
         private void OnBackClicked(object sender, EventArgs e)
         {
-            Closed?.Invoke();
+            RaiseClosed();
         }
 
-        // ---------- reminders ----------
+        // =================== REMINDERS ===================
 
         // Right-click a message -> "Remind me..." -> pick when. The server keeps the reminder (encrypted)
-        // and pushes it back at that time (RMD|...), to me or to everybody in the chat.
+        // and sends it back at that time (RMD|...), to me or to everybody in the chat.
         private async Task RemindAsync(ChatItem item, bool everyone)
         {
-            if (LocalNet.Offline) { AddItem(ChatItem.System("Reminders need the server. Try again when it's back.")); return; }
+            if (LocalNet.Offline)
+            {
+                AddItem(new SystemMessage("Reminders need the server. Try again when it's back."));
+                return;
+            }
 
-            DateTime? when = await PickReminderTimeAsync();
-            if (when == null) return;
+            DateTime when = await PickReminderTimeAsync();
+            if (when == DateTime.MinValue)
+                return;   // cancelled
 
-            string who = item.IsMine ? "You" : item.DisplayName;
+            string who = item.DisplayName;
+            if (item.IsMine)
+                who = "You";
             string text = who + ": " + item.Text;
-            if (text.Length > 300) text = text.Substring(0, 300) + "...";
+            if (text.Length > 300)
+                text = text.Substring(0, 300) + "...";
 
             try
             {
-                string secret = await ChatCrypto.EncryptTextAsync(_conversationId, text);
-                if (secret == null) { AddItem(ChatItem.System("This chat has no encryption key on your device yet.")); return; }
-
-                long unix = new DateTimeOffset(when.Value).ToUnixTimeSeconds();
-                string reply = await UserSession.Connection.RequestAsync(
-                    $"REMIND|{_conversationId}|{unix}|{(everyone ? 1 : 0)}|{secret}");
-                if (!reply.StartsWith("OK"))
+                string secret = await ChatCrypto.EncryptTextAsync(conversationId, text);
+                if (secret == null)
                 {
-                    AddItem(ChatItem.System(ChatClient.ErrorText(reply)));
+                    AddItem(new SystemMessage("This chat has no encryption key on your device yet."));
                     return;
                 }
-                AddItem(ChatItem.System("\u23F0 Reminder set for " + when.Value.ToString("ddd d MMM, HH:mm", CultureInfo.InvariantCulture) +
-                                        (everyone ? (_isGroup ? " (for the whole group)" : " (for both of you)") : "")));
+
+                // The time is sent as "Unix time": seconds since 1.1.1970.
+                long unix = new DateTimeOffset(when).ToUnixTimeSeconds();
+                string forEveryone = "0";
+                if (everyone)
+                    forEveryone = "1";
+
+                string reply = await UserSession.Connection.RequestAsync(
+                    "REMIND|" + conversationId + "|" + unix + "|" + forEveryone + "|" + secret);
+                if (!reply.StartsWith("OK"))
+                {
+                    AddItem(new SystemMessage(ChatClient.ErrorText(reply)));
+                    return;
+                }
+
+                string note = "⏰ Reminder set for " + when.ToString("ddd d MMM, HH:mm", CultureInfo.InvariantCulture);
+                if (everyone && isGroup)
+                    note = note + " (for the whole group)";
+                else if (everyone)
+                    note = note + " (for both of you)";
+                AddItem(new SystemMessage(note));
             }
             catch (Exception ex)
             {
-                AddItem(ChatItem.System("Could not set the reminder."));
+                AddItem(new SystemMessage("Could not set the reminder."));
                 System.Diagnostics.Debug.WriteLine(ex);
             }
         }
 
-        private async Task<DateTime?> PickReminderTimeAsync()
+        // Shows the times to choose from. Returns DateTime.MinValue if the user cancelled.
+        private async Task<DateTime> PickReminderTimeAsync()
         {
             DateTime now = DateTime.Now;
-            var choices = new List<(string Text, DateTime When)>
+            List<string> texts = new List<string>();
+            List<DateTime> times = new List<DateTime>();
+
+            texts.Add("In 1 hour");
+            times.Add(now.AddHours(1));
+            if (now.Hour < 19)
             {
-                ("In 1 hour", now.AddHours(1))
-            };
-            if (now.Hour < 19) choices.Add(("This evening at 20:00", now.Date.AddHours(20)));
-            choices.Add(("Tomorrow at 08:00", now.Date.AddDays(1).AddHours(8)));
-            choices.Add(("Tomorrow at 16:00", now.Date.AddDays(1).AddHours(16)));
-            choices.Add(("In 1 week", now.AddDays(7)));
-            const string custom = "Pick a day and time...";
+                texts.Add("This evening at 20:00");
+                times.Add(now.Date.AddHours(20));
+            }
+            texts.Add("Tomorrow at 08:00");
+            times.Add(now.Date.AddDays(1).AddHours(8));
+            texts.Add("Tomorrow at 16:00");
+            times.Add(now.Date.AddDays(1).AddHours(16));
+            texts.Add("In 1 week");
+            times.Add(now.AddDays(7));
 
-            var items = choices.Select(c => new SheetItem(c.Text, SheetIcon.Clock)).ToList();
-            items.Add(new SheetItem(custom, SheetIcon.Calendar));
-            int pick = await Sheet.ShowAsync("Remind when?", items);
-            if (pick < 0) return null;
-            if (pick < choices.Count) return choices[pick].When;
+            List<SheetItem> menu = new List<SheetItem>();
+            foreach (string text in texts)
+                menu.Add(new SheetItem(text, SheetIcon.Clock));
+            menu.Add(new SheetItem("Pick a day and time...", SheetIcon.Calendar));
 
-            string typed = await DisplayPromptAsync("Remind when?", "Write a day and time like 25/11 18:30, or only a time like 18:30.",
-                                                    "Set", "Cancel", "25/11 18:30", 16);
-            if (string.IsNullOrWhiteSpace(typed)) return null;
+            int pick = await Sheet.ShowAsync("Remind when?", menu);
+            if (pick < 0)
+                return DateTime.MinValue;
+            if (pick < times.Count)
+                return times[pick];
 
-            DateTime? when = ParseReminderTime(typed.Trim(), now);
-            if (when == null || when <= now)
+            // The last row: the user writes the time.
+            string typed = await Sheet.AskAsync("Remind when?",
+                "Write a day and time like 25/11 18:30, or only a time like 18:30.", "Set", "25/11 18:30", 16);
+            if (string.IsNullOrWhiteSpace(typed))
+                return DateTime.MinValue;
+
+            DateTime when = ParseReminderTime(typed.Trim(), now);
+            if (when <= now)
             {
                 await DisplayAlert("Remind when?", "I couldn't read that time. Try something like 25/11 18:30.", "OK");
-                return null;
+                return DateTime.MinValue;
             }
             return when;
         }
 
-        // "18:30" = today (or tomorrow if that already passed), "25/11 18:30" = this year (or next year), "25/11/2027 18:30".
-        private static DateTime? ParseReminderTime(string text, DateTime now)
+        // "18:30" = today (or tomorrow if that time already passed), "25/11 18:30" = this year (or next year),
+        // "25/11/2027 18:30" = exactly that. Returns DateTime.MinValue if the text can't be read.
+        private static DateTime ParseReminderTime(string text, DateTime now)
         {
-            CultureInfo c = CultureInfo.InvariantCulture;
-            if (DateTime.TryParseExact(text, new[] { "H:mm", "HH:mm" }, c, DateTimeStyles.None, out DateTime t))
+            CultureInfo culture = CultureInfo.InvariantCulture;
+            DateTime result;
+
+            string[] timeOnly = { "H:mm", "HH:mm" };
+            if (DateTime.TryParseExact(text, timeOnly, culture, DateTimeStyles.None, out result))
             {
-                DateTime today = now.Date.Add(t.TimeOfDay);
-                return today > now ? today : today.AddDays(1);
+                DateTime today = now.Date.Add(result.TimeOfDay);
+                if (today > now)
+                    return today;
+                return today.AddDays(1);
             }
-            if (DateTime.TryParseExact(text, new[] { "d/M H:mm", "d/M HH:mm", "dd/MM H:mm", "dd/MM HH:mm" }, c, DateTimeStyles.None, out DateTime d))
+
+            string[] dayAndTime = { "d/M H:mm", "d/M HH:mm", "dd/MM H:mm", "dd/MM HH:mm" };
+            if (DateTime.TryParseExact(text, dayAndTime, culture, DateTimeStyles.None, out result))
             {
-                var thisYear = new DateTime(now.Year, d.Month, d.Day, d.Hour, d.Minute, 0);
-                return thisYear > now ? thisYear : thisYear.AddYears(1);
+                DateTime thisYear = new DateTime(now.Year, result.Month, result.Day, result.Hour, result.Minute, 0);
+                if (thisYear > now)
+                    return thisYear;
+                return thisYear.AddYears(1);
             }
-            if (DateTime.TryParseExact(text, new[] { "d/M/yyyy H:mm", "d/M/yyyy HH:mm", "dd/MM/yyyy HH:mm", "d/M/yy H:mm" }, c, DateTimeStyles.None, out DateTime full))
-                return full;
-            return null;
+
+            string[] full = { "d/M/yyyy H:mm", "d/M/yyyy HH:mm", "dd/MM/yyyy HH:mm", "d/M/yy H:mm" };
+            if (DateTime.TryParseExact(text, full, culture, DateTimeStyles.None, out result))
+                return result;
+
+            return DateTime.MinValue;
         }
 
-        // ---------- polls ----------
+        // =================== POLLS ===================
 
         private async Task CreatePollAsync()
         {
-            if (LocalNet.Offline) { AddItem(ChatItem.System("Polls need the server. Try again when it's back.")); return; }
+            if (LocalNet.Offline)
+            {
+                AddItem(new SystemMessage("Polls need the server. Try again when it's back."));
+                return;
+            }
 
-            string question = await DisplayPromptAsync("New poll", "What do you want to ask?", "Next", "Cancel", "Where do we meet?", 120);
-            if (string.IsNullOrWhiteSpace(question)) return;
+            string question = await Sheet.AskAsync("New poll", "What do you want to ask?", "Next", "Where do we meet?", 120);
+            if (string.IsNullOrWhiteSpace(question))
+                return;
 
-            string answers = await DisplayPromptAsync("New poll", "The answers, separated by commas (2 to 10).", "Send", "Cancel", "Mall, Park, Cinema", 400);
-            if (string.IsNullOrWhiteSpace(answers)) return;
+            string answers = await Sheet.AskAsync("New poll", "The answers, separated by commas (2 to 10).", "Send", "Mall, Park, Cinema", 400);
+            if (string.IsNullOrWhiteSpace(answers))
+                return;
 
-            string[] options = answers.Split(',').Select(a => a.Replace('\n', ' ').Trim()).Where(a => a.Length > 0).Distinct().Take(10).ToArray();
-            if (options.Length < 2)
+            // The answers: without spaces at the ends, no empty ones, no repeats, at most 10.
+            List<string> options = new List<string>();
+            string[] parts = answers.Split(',');
+            foreach (string part in parts)
+            {
+                string option = part.Replace('\n', ' ').Trim();
+                if (option.Length > 0 && !options.Contains(option) && options.Count < 10)
+                    options.Add(option);
+            }
+            if (options.Count < 2)
             {
                 await DisplayAlert("New poll", "A poll needs at least 2 answers.", "OK");
                 return;
@@ -1370,68 +2018,88 @@ namespace Zypher
 
             try
             {
+                // The poll is one text: the question, then one answer per line. It is encrypted like a message.
                 string plain = question.Replace('\n', ' ').Trim() + "\n" + string.Join("\n", options);
-                string secret = await ChatCrypto.EncryptTextAsync(_conversationId, plain);
-                if (secret == null) { AddItem(ChatItem.System("This chat has no encryption key on your device yet.")); return; }
+                string secret = await ChatCrypto.EncryptTextAsync(conversationId, plain);
+                if (secret == null)
+                {
+                    AddItem(new SystemMessage("This chat has no encryption key on your device yet."));
+                    return;
+                }
 
-                string reply = await UserSession.Connection.RequestAsync($"POLL|{_conversationId}|{secret}");
-                if (reply != "OK") AddItem(ChatItem.System(ChatClient.ErrorText(reply)));
-                // On success the server sends POLL| to everybody, including me.
+                string reply = await UserSession.Connection.RequestAsync("POLL|" + conversationId + "|" + secret);
+                if (reply != "OK")
+                    AddItem(new SystemMessage(ChatClient.ErrorText(reply)));
+                // If it worked, the server sends POLL| to everybody, me too.
             }
             catch (Exception ex)
             {
-                AddItem(ChatItem.System("Could not send the poll."));
+                AddItem(new SystemMessage("Could not send the poll."));
                 System.Diagnostics.Debug.WriteLine(ex);
             }
         }
 
-        private async Task VoteAsync(ChatItem poll)
+        public async Task VoteAsync(PollMessage poll)
         {
-            if (poll.Id <= 0) return;
-            if (LocalNet.Offline) { AddItem(ChatItem.System("Voting needs the server. Try again when it's back.")); return; }
+            if (poll.Id <= 0)
+                return;
+            if (LocalNet.Offline)
+            {
+                AddItem(new SystemMessage("Voting needs the server. Try again when it's back."));
+                return;
+            }
 
             int mine = poll.MyVote;
-            var items = poll.PollOptions
-                .Select((text, i) => new SheetItem(text, i == mine ? SheetIcon.RadioOn : SheetIcon.Radio, detail: i == mine ? "Your vote" : null))
-                .ToList();
-            int choice = await Sheet.ShowAsync(poll.PollQuestion, items);
-            if (choice < 0) return;
+            List<SheetItem> menu = new List<SheetItem>();
+            for (int i = 0; i < poll.OptionCount; i++)
+            {
+                if (i == mine)
+                    menu.Add(new SheetItem(poll.OptionAt(i), SheetIcon.RadioOn, false, "Your vote"));
+                else
+                    menu.Add(new SheetItem(poll.OptionAt(i), SheetIcon.Radio));
+            }
+
+            int choice = await Sheet.ShowAsync(poll.Question, menu);
+            if (choice < 0)
+                return;
 
             try
             {
-                string reply = await UserSession.Connection.RequestAsync($"VOTE|{_conversationId}|{poll.Id}|{choice}");
-                if (reply != "OK") AddItem(ChatItem.System(ChatClient.ErrorText(reply)));
-                // On success everybody (me too) gets PVOTE| and the counts update.
+                string reply = await UserSession.Connection.RequestAsync("VOTE|" + conversationId + "|" + poll.Id + "|" + choice);
+                if (reply != "OK")
+                    AddItem(new SystemMessage(ChatClient.ErrorText(reply)));
+                // If it worked, everybody (me too) gets PVOTE| and the counts update.
             }
             catch (Exception ex)
             {
-                AddItem(ChatItem.System("Could not vote."));
+                AddItem(new SystemMessage("Could not vote."));
                 System.Diagnostics.Debug.WriteLine(ex);
             }
         }
 
-        // ---------- the list ----------
+        // =================== THE LIST ===================
 
         private void AddItem(ChatItem item)
         {
-            item.SetNamesOn(_namesOn);
+            item.SetNamesOn(namesOn);
             item.LoadProfile();
-            _items.Add(item);
+            items.Add(item);
             RecomputeRuns();
-            MessagesView.ScrollTo(_items.Count - 1, position: ScrollToPosition.End, animate: false);
-            if (item.IsMine) RefreshSeen();
+            MessagesView.ScrollTo(items.Count - 1, -1, ScrollToPosition.End, false);   // scroll to the new message
+            if (item.IsMine)
+                RefreshSeen();
         }
 
-        // In a run of messages from one person, only the last one shows the picture.
+        // In a run of messages from the same person, only the last one shows the picture.
         private void RecomputeRuns()
         {
-            for (int i = 0; i < _items.Count; i++)
+            for (int i = 0; i < items.Count; i++)
             {
-                ChatItem item = _items[i];
+                ChatItem item = items[i];
                 bool last = true;
-                if (i + 1 < _items.Count)
+                if (i + 1 < items.Count)
                 {
-                    ChatItem next = _items[i + 1];
+                    ChatItem next = items[i + 1];
                     if (!item.IsSystem && !next.IsSystem &&
                         string.Equals(item.Username, next.Username, StringComparison.OrdinalIgnoreCase))
                         last = false;
@@ -1440,99 +2108,143 @@ namespace Zypher
             }
         }
     }
-}
 
-namespace Zypher
-{
-    // Shrinks a picture so it is small enough to send: at most 1024 pixels on the long side, saved as JPEG.
-    internal static class ImageHelper
+    // ===================== MAKING PHOTOS SMALLER =====================
+    // At most 1024 pixels on the long side, saved as JPEG (SkiaSharp is a library for working with pictures).
+    public static class ImageHelper
     {
-        public static byte[] ShrinkToJpeg(Stream input, int maxSide = 1024, int quality = 75)
+        public static byte[] ShrinkToJpeg(Stream input)
+        {
+            return ShrinkToJpeg(input, 1024, 75);
+        }
+
+        public static byte[] ShrinkToJpeg(Stream input, int maxSide, int quality)
         {
             byte[] raw;
-            using (var copy = new MemoryStream())
+            using (MemoryStream copy = new MemoryStream())
             {
                 input.CopyTo(copy);
                 raw = copy.ToArray();
             }
 
-            using SKData data = SKData.CreateCopy(raw);
-            using SKCodec codec = SKCodec.Create(data) ?? throw new InvalidDataException("Not a picture.");
-            SKEncodedOrigin origin = codec.EncodedOrigin;
-            using SKBitmap decoded = SKBitmap.Decode(codec) ?? throw new InvalidDataException("Not a picture.");
+            using (SKData data = SKData.CreateCopy(raw))
+            using (SKCodec codec = SKCodec.Create(data))
+            {
+                if (codec == null)
+                    throw new InvalidDataException("Not a picture.");
+                SKEncodedOrigin origin = codec.EncodedOrigin;
 
-            // Phones store the "up" direction in the file; turn the picture the right way round.
-            using SKBitmap upright = Orient(decoded, origin);
+                using (SKBitmap decoded = SKBitmap.Decode(codec))
+                {
+                    if (decoded == null)
+                        throw new InvalidDataException("Not a picture.");
 
-            float scale = Math.Min(1f, maxSide / (float)Math.Max(upright.Width, upright.Height));
-            int w = Math.Max(1, (int)(upright.Width * scale));
-            int h = Math.Max(1, (int)(upright.Height * scale));
+                    // Phones save which way is "up" in the file: turn the picture the right way round.
+                    using (SKBitmap upright = Orient(decoded, origin))
+                    {
+                        float scale = Math.Min(1f, maxSide / (float)Math.Max(upright.Width, upright.Height));
+                        int w = Math.Max(1, (int)(upright.Width * scale));
+                        int h = Math.Max(1, (int)(upright.Height * scale));
 
-            // Shrink with a smooth filter (SkiaSharp 3 style), then paint onto white (JPEG has no transparency).
-            using SKBitmap resized = upright.Resize(new SKImageInfo(w, h),
-                new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear)) ?? upright.Copy();
+                        // Shrink with a smooth filter.
+                        SKBitmap resized = upright.Resize(new SKImageInfo(w, h),
+                            new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
+                        if (resized == null)
+                            resized = upright.Copy();
 
-            using SKSurface surface = SKSurface.Create(new SKImageInfo(resized.Width, resized.Height));
-            surface.Canvas.Clear(SKColors.White);
-            surface.Canvas.DrawBitmap(resized, 0, 0);
-
-            using SKImage image = surface.Snapshot();
-            using SKData encoded = image.Encode(SKEncodedImageFormat.Jpeg, quality);
-            return encoded.ToArray();
+                        using (resized)
+                        using (SKSurface surface = SKSurface.Create(new SKImageInfo(resized.Width, resized.Height)))
+                        {
+                            // Paint onto white (JPEG has no transparency), then save as JPEG.
+                            surface.Canvas.Clear(SKColors.White);
+                            surface.Canvas.DrawBitmap(resized, 0, 0);
+                            using (SKImage image = surface.Snapshot())
+                            using (SKData encoded = image.Encode(SKEncodedImageFormat.Jpeg, quality))
+                            {
+                                return encoded.ToArray();
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         private static SKBitmap Orient(SKBitmap src, SKEncodedOrigin origin)
         {
-            switch (origin)
-            {
-                case SKEncodedOrigin.BottomRight: return Rotate(src, 180);
-                case SKEncodedOrigin.RightTop: return Rotate(src, 90);
-                case SKEncodedOrigin.LeftBottom: return Rotate(src, 270);
-                default: return src.Copy();
-            }
+            if (origin == SKEncodedOrigin.BottomRight)
+                return Rotate(src, 180);
+            if (origin == SKEncodedOrigin.RightTop)
+                return Rotate(src, 90);
+            if (origin == SKEncodedOrigin.LeftBottom)
+                return Rotate(src, 270);
+            return src.Copy();
         }
 
         private static SKBitmap Rotate(SKBitmap src, int degrees)
         {
-            bool swap = degrees != 180;
-            var dst = new SKBitmap(swap ? src.Height : src.Width, swap ? src.Width : src.Height);
-            using var canvas = new SKCanvas(dst);
-            canvas.Clear();
-            if (degrees == 90) { canvas.Translate(dst.Width, 0); canvas.RotateDegrees(90); }
-            else if (degrees == 180) { canvas.Translate(dst.Width, dst.Height); canvas.RotateDegrees(180); }
-            else { canvas.Translate(0, dst.Height); canvas.RotateDegrees(270); }
-            canvas.DrawBitmap(src, 0, 0);
+            SKBitmap dst;
+            if (degrees == 180)
+                dst = new SKBitmap(src.Width, src.Height);
+            else
+                dst = new SKBitmap(src.Height, src.Width);   // 90 or 270: width and height swap
+
+            using (SKCanvas canvas = new SKCanvas(dst))
+            {
+                canvas.Clear();
+                if (degrees == 90)
+                {
+                    canvas.Translate(dst.Width, 0);
+                    canvas.RotateDegrees(90);
+                }
+                else if (degrees == 180)
+                {
+                    canvas.Translate(dst.Width, dst.Height);
+                    canvas.RotateDegrees(180);
+                }
+                else
+                {
+                    canvas.Translate(0, dst.Height);
+                    canvas.RotateDegrees(270);
+                }
+                canvas.DrawBitmap(src, 0, 0);
+            }
             return dst;
         }
     }
-}
 
-namespace Zypher
-{
-    // A faint "chat wallpaper": small outlined shapes in a staggered grid, in the theme's accent color.
+    // ===================== THE CHAT WALLPAPER =====================
+    // Small outlined shapes in a staggered grid, in a very light version of the theme's accent color.
+    // IDrawable = "something that can draw itself" - a GraphicsView calls Draw whenever it needs to.
     public class PatternDrawable : IDrawable
     {
-        // Puts the wallpaper behind a list (works whether or not the XAML already contains a GraphicsView).
+        // Puts the wallpaper behind a list (whether or not the XAML already has a GraphicsView for it).
         public static void AddBehind(View anchor)
         {
-            if (anchor.Parent is not Grid grid) return;
-
-            GraphicsView existing = grid.Children.OfType<GraphicsView>().FirstOrDefault();
-            if (existing != null)
-            {
-                existing.Drawable = new PatternDrawable();
+            Grid grid = anchor.Parent as Grid;
+            if (grid == null)
                 return;
+
+            foreach (IView child in grid.Children)
+            {
+                GraphicsView existing = child as GraphicsView;
+                if (existing != null)
+                {
+                    existing.Drawable = new PatternDrawable();
+                    return;
+                }
             }
 
-            var view = new GraphicsView { Drawable = new PatternDrawable(), InputTransparent = true };
+            GraphicsView view = new GraphicsView();
+            view.Drawable = new PatternDrawable();
+            view.InputTransparent = true;
             Grid.SetRow(view, Grid.GetRow(anchor));
             Grid.SetColumn(view, Grid.GetColumn(anchor));
-            grid.Children.Insert(0, view);   // index 0 = behind everything else
+            grid.Children.Insert(0, view);   // position 0 = behind everything else
         }
 
         public void Draw(ICanvas canvas, RectF rect)
         {
-            const float cell = 72f;
+            float cell = 72f;
 
             canvas.StrokeColor = Theme.Accent.WithAlpha(0.08f);
             canvas.StrokeSize = 1.4f;
@@ -1545,36 +2257,40 @@ namespace Zypher
             {
                 for (int c = 0; c < cols; c++)
                 {
-                    float x = c * cell + (r % 2 == 1 ? cell / 2f : 0f) + 18f;
+                    float x = c * cell + 18f;
+                    if (r % 2 == 1)
+                        x = x + cell / 2f;   // every second row is moved half a cell
                     float y = r * cell + 18f;
 
-                    switch ((r * 3 + c) % 4)
+                    int shape = (r * 3 + c) % 4;
+                    if (shape == 0)
                     {
-                        case 0: // circle
-                            canvas.DrawCircle(x, y, 5f);
-                            break;
-
-                        case 1: // plus
-                            canvas.DrawLine(x - 5f, y, x + 5f, y);
-                            canvas.DrawLine(x, y - 5f, x, y + 5f);
-                            break;
-
-                        case 2: // diamond
-                            canvas.SaveState();
-                            canvas.Translate(x, y);
-                            canvas.Rotate(45f);
-                            canvas.DrawRoundedRectangle(-4f, -4f, 8f, 8f, 2f);
-                            canvas.RestoreState();
-                            break;
-
-                        default: // triangle
-                            var path = new PathF();
-                            path.MoveTo(x, y - 6f);
-                            path.LineTo(x + 6f, y + 5f);
-                            path.LineTo(x - 6f, y + 5f);
-                            path.Close();
-                            canvas.DrawPath(path);
-                            break;
+                        canvas.DrawCircle(x, y, 5f);
+                    }
+                    else if (shape == 1)
+                    {
+                        // a plus
+                        canvas.DrawLine(x - 5f, y, x + 5f, y);
+                        canvas.DrawLine(x, y - 5f, x, y + 5f);
+                    }
+                    else if (shape == 2)
+                    {
+                        // a diamond = a small square turned 45 degrees
+                        canvas.SaveState();
+                        canvas.Translate(x, y);
+                        canvas.Rotate(45f);
+                        canvas.DrawRoundedRectangle(-4f, -4f, 8f, 8f, 2f);
+                        canvas.RestoreState();
+                    }
+                    else
+                    {
+                        // a triangle
+                        PathF path = new PathF();
+                        path.MoveTo(x, y - 6f);
+                        path.LineTo(x + 6f, y + 5f);
+                        path.LineTo(x - 6f, y + 5f);
+                        path.Close();
+                        canvas.DrawPath(path);
                     }
                 }
             }

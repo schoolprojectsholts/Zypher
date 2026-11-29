@@ -3,86 +3,105 @@ using System.IO;
 using System.Threading.Tasks;
 using Microsoft.Maui.Controls;
 using SkiaSharp;
+using Colors = Microsoft.Maui.Graphics.Colors;
 
 namespace Zypher
 {
-    // What the user decided in the preview: the (maybe edited) photo and whether it is a view-once photo.
+    // What the user decided in the preview: the (maybe edited) photo, and if it is a view-once photo.
     public class PhotoChoice
     {
-        public byte[] Jpeg;
-        public bool ViewOnce;
+        public byte[] Jpeg { get; }
+        public bool ViewOnce { get; }
+
+        public PhotoChoice(byte[] jpeg, bool viewOnce)
+        {
+            Jpeg = jpeg;
+            ViewOnce = viewOnce;
+        }
     }
 
-    // Shows the chosen photo before it is sent. The user can rotate it, make it black and white,
+    // Shows the chosen photo before it is sent. The user can turn it, make it black and white,
     // tick "View once", and then press SEND or CANCEL. Nothing is sent before SEND.
     public partial class PhotoPreviewPage : ContentPage
     {
-        private readonly byte[] _original;
-        private byte[] _current;
-        private int _turns;          // quarter turns clockwise (0-3)
-        private bool _blackWhite;
-        private bool _finished;
-        private readonly TaskCompletionSource<PhotoChoice> _result = new();
+        private byte[] original;
+        private byte[] current;
+        private int turns;           // quarter turns clockwise (0-3)
+        private bool blackWhite;
+        private bool finished;
 
-        // Opens the page and waits until the user chooses. Returns null if they cancel.
+        // A Task that we finish ourselves when the user decides (see ShowAsync).
+        private TaskCompletionSource<PhotoChoice> result = new TaskCompletionSource<PhotoChoice>();
+
+        // Opens the page and waits until the user decides. Returns null if they cancel.
         public static async Task<PhotoChoice> ShowAsync(INavigation navigation, byte[] jpeg)
         {
-            var page = new PhotoPreviewPage(jpeg);
+            PhotoPreviewPage page = new PhotoPreviewPage(jpeg);
             await navigation.PushAsync(page);
-            return await page._result.Task;
+            return await page.result.Task;
         }
 
         public PhotoPreviewPage(byte[] jpeg)
         {
             InitializeComponent();
-            _original = jpeg;
-            _current = jpeg;
+            original = jpeg;
+            current = jpeg;
             ShowCurrent();
         }
 
         private void ShowCurrent()
         {
-            byte[] bytes = _current;
-            PreviewImage.Source = ImageSource.FromStream(() => new MemoryStream(bytes));
-            BwButton.TextColor = _blackWhite ? Theme.OnAccent : Theme.Accent;
-            BwButton.BackgroundColor = _blackWhite ? Theme.Accent : Microsoft.Maui.Graphics.Colors.Transparent;
+            PreviewImage.Source = ChatItem.PictureFromBytes(current);
+            if (blackWhite)
+            {
+                BwButton.TextColor = Theme.OnAccent;
+                BwButton.BackgroundColor = Theme.Accent;
+            }
+            else
+            {
+                BwButton.TextColor = Theme.Accent;
+                BwButton.BackgroundColor = Colors.Transparent;
+            }
         }
 
         // Builds the edited picture from the original every time, so the quality doesn't get worse with each click.
         private void Render()
         {
-            _current = (_turns == 0 && !_blackWhite) ? _original : PhotoEdit.Render(_original, _turns, _blackWhite);
+            if (turns == 0 && !blackWhite)
+                current = original;
+            else
+                current = PhotoEdit.Render(original, turns, blackWhite);
             ShowCurrent();
         }
 
         private void OnRotateLeftClicked(object sender, EventArgs e)
         {
-            _turns = (_turns + 3) % 4;
+            turns = (turns + 3) % 4;   // 3 turns right = 1 turn left
             Render();
         }
 
         private void OnRotateRightClicked(object sender, EventArgs e)
         {
-            _turns = (_turns + 1) % 4;
+            turns = (turns + 1) % 4;
             Render();
         }
 
         private void OnBlackWhiteClicked(object sender, EventArgs e)
         {
-            _blackWhite = !_blackWhite;
+            blackWhite = !blackWhite;
             Render();
         }
 
         private void OnResetClicked(object sender, EventArgs e)
         {
-            _turns = 0;
-            _blackWhite = false;
+            turns = 0;
+            blackWhite = false;
             Render();
         }
 
         private async void OnSendClicked(object sender, EventArgs e)
         {
-            await FinishAsync(new PhotoChoice { Jpeg = _current, ViewOnce = OnceSwitch.IsToggled });
+            await FinishAsync(new PhotoChoice(current, OnceSwitch.IsToggled));
         }
 
         private async void OnCancelClicked(object sender, EventArgs e)
@@ -92,61 +111,77 @@ namespace Zypher
 
         private async Task FinishAsync(PhotoChoice choice)
         {
-            if (_finished) return;
-            _finished = true;
-            _result.TrySetResult(choice);
+            if (finished)
+                return;
+            finished = true;
+            result.TrySetResult(choice);
             await Navigation.PopAsync();
         }
 
-        // The back button (or swipe back) counts as Cancel.
+        // The back button (or swiping back) counts as Cancel.
         protected override void OnDisappearing()
         {
             base.OnDisappearing();
-            if (!_finished)
+            if (!finished)
             {
-                _finished = true;
-                _result.TrySetResult(null);
+                finished = true;
+                result.TrySetResult(null);
             }
         }
     }
 
-    // Small picture edits with SkiaSharp (already used by the app to shrink photos).
-    internal static class PhotoEdit
+    // Small picture edits with SkiaSharp (a library for working with pictures).
+    public static class PhotoEdit
     {
         public static byte[] Render(byte[] jpeg, int quarterTurns, bool blackWhite)
         {
-            using SKBitmap source = SKBitmap.Decode(jpeg);
-            if (source == null) return jpeg;
-
-            bool sideways = quarterTurns % 2 == 1;
-            int width = sideways ? source.Height : source.Width;
-            int height = sideways ? source.Width : source.Height;
-
-            using SKSurface surface = SKSurface.Create(new SKImageInfo(width, height));
-            SKCanvas canvas = surface.Canvas;
-            canvas.Clear(SKColors.Black);
-
-            // Turn the picture around its middle.
-            canvas.Translate(width / 2f, height / 2f);
-            canvas.RotateDegrees(90 * quarterTurns);
-            canvas.Translate(-source.Width / 2f, -source.Height / 2f);
-
-            using var paint = new SKPaint();
-            if (blackWhite)
+            using (SKBitmap source = SKBitmap.Decode(jpeg))
             {
-                paint.ColorFilter = SKColorFilter.CreateColorMatrix(new float[]
-                {
-                    0.30f, 0.59f, 0.11f, 0, 0,
-                    0.30f, 0.59f, 0.11f, 0, 0,
-                    0.30f, 0.59f, 0.11f, 0, 0,
-                    0,     0,     0,     1, 0
-                });
-            }
-            canvas.DrawBitmap(source, 0, 0, paint);
+                if (source == null)
+                    return jpeg;
 
-            using SKImage image = surface.Snapshot();
-            using SKData data = image.Encode(SKEncodedImageFormat.Jpeg, 85);
-            return data.ToArray();
+                // Turned sideways (90 or 270 degrees), the width and the height swap.
+                int width = source.Width;
+                int height = source.Height;
+                if (quarterTurns % 2 == 1)
+                {
+                    width = source.Height;
+                    height = source.Width;
+                }
+
+                using (SKSurface surface = SKSurface.Create(new SKImageInfo(width, height)))
+                using (SKPaint paint = new SKPaint())
+                {
+                    SKCanvas canvas = surface.Canvas;
+                    canvas.Clear(SKColors.Black);
+
+                    // Turn the picture around its middle.
+                    canvas.Translate(width / 2f, height / 2f);
+                    canvas.RotateDegrees(90 * quarterTurns);
+                    canvas.Translate(-source.Width / 2f, -source.Height / 2f);
+
+                    if (blackWhite)
+                    {
+                        // Every color becomes gray: 30% of the red + 59% of the green + 11% of the blue
+                        // (the eye sees green as the brightest color).
+                        float[] gray =
+                        {
+                            0.30f, 0.59f, 0.11f, 0, 0,
+                            0.30f, 0.59f, 0.11f, 0, 0,
+                            0.30f, 0.59f, 0.11f, 0, 0,
+                            0,     0,     0,     1, 0
+                        };
+                        paint.ColorFilter = SKColorFilter.CreateColorMatrix(gray);
+                    }
+                    canvas.DrawBitmap(source, 0, 0, paint);
+
+                    using (SKImage image = surface.Snapshot())
+                    using (SKData data = image.Encode(SKEncodedImageFormat.Jpeg, 85))
+                    {
+                        return data.ToArray();
+                    }
+                }
+            }
         }
     }
 }

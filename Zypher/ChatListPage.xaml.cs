@@ -1,9 +1,11 @@
 using System;
 using System.Collections.ObjectModel;
-using System.Linq;
+using System.ComponentModel;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Maui;
+using Microsoft.Maui.ApplicationModel;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.Graphics;
 using Color = Microsoft.Maui.Graphics.Color;
@@ -12,48 +14,81 @@ using Colors = Microsoft.Maui.Graphics.Colors;
 namespace Zypher
 {
     // One row in the list of chats.
-    public class ChatSummary : global::System.ComponentModel.INotifyPropertyChanged
+    // INotifyPropertyChanged = the row can tell the screen "my color changed, draw me again".
+    public class ChatSummary : INotifyPropertyChanged
     {
-        public event global::System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
+        public event PropertyChangedEventHandler PropertyChanged;
 
         public int Id { get; set; }
-        public string Type { get; set; }     // "dm" or "group"
+        public string Type { get; set; }        // "dm" or "group"
         public string Title { get; set; }
-        public string Preview { get; set; }
+        public string Preview { get; set; }     // the grey line under the name
         public string OtherUser { get; set; }   // the other person's username (direct chats only)
 
-        private bool _selected;
+        private bool selected;
         public bool Selected
         {
-            get => _selected;
+            get { return selected; }
             set
             {
-                if (_selected == value) return;
-                _selected = value;
-                PropertyChanged?.Invoke(this, new global::System.ComponentModel.PropertyChangedEventArgs(nameof(RowColor)));
+                if (selected == value)
+                    return;
+                selected = value;
+                Changed("RowColor");
             }
         }
 
         // The open chat is highlighted in the list.
-        public Color RowColor => _selected ? Theme.Field : Colors.Transparent;
+        public Color RowColor
+        {
+            get
+            {
+                if (selected)
+                    return Theme.Field;
+                return Colors.Transparent;
+            }
+        }
 
-        public string Initial => string.IsNullOrEmpty(Title) ? "?" : Title.Substring(0, 1).ToUpperInvariant();
-        public Color AvatarColor => Theme.AvatarTint(Id);   // each chat keeps its own soft tint
+        public string Initial
+        {
+            get
+            {
+                if (string.IsNullOrEmpty(Title))
+                    return "?";
+                return Title.Substring(0, 1).ToUpperInvariant();
+            }
+        }
+
+        // Each chat keeps its own soft color for its round picture.
+        public Color AvatarColor
+        {
+            get { return Theme.AvatarTint(Id); }
+        }
 
         public void RefreshColors()
         {
-            PropertyChanged?.Invoke(this, new global::System.ComponentModel.PropertyChangedEventArgs(nameof(RowColor)));
-            PropertyChanged?.Invoke(this, new global::System.ComponentModel.PropertyChangedEventArgs(nameof(AvatarColor)));
+            Changed("RowColor");
+            Changed("AvatarColor");
+        }
+
+        private void Changed(string property)
+        {
+            if (PropertyChanged != null)
+                PropertyChanged(this, new PropertyChangedEventArgs(property));
         }
     }
 
+    // The left panel of the HomePage: my profile, "new chat / new group", and the list of chats.
     public partial class ChatListPage : HostedView
     {
-        private readonly ObservableCollection<ChatSummary> _chats = new();
-        private readonly SemaphoreSlim _loadLock = new(1, 1);
-        private bool _profileChecked;
-        private bool _subscribed;
-        private int _selectedId = -1;
+        private ObservableCollection<ChatSummary> chats = new ObservableCollection<ChatSummary>();
+
+        // Only one "load the list" at a time (lock can't be used around await, a SemaphoreSlim can).
+        private SemaphoreSlim loadLock = new SemaphoreSlim(1, 1);
+
+        private bool profileChecked;
+        private bool subscribed;
+        private int selectedId = -1;
 
         // The user tapped a chat in the list (the HomePage opens it on the right).
         public event Action<ChatSummary> ChatChosen;
@@ -68,42 +103,55 @@ namespace Zypher
             PatternDrawable.AddBehind(ChatsView);
             UserLabel.Text = "@" + UserSession.Username;
             MyNameLabel.Text = UserSession.Username;
-            ChatsView.ItemsSource = _chats;
+            ChatsView.ItemsSource = chats;   // the list on screen shows whatever is in 'chats'
 
-            Loaded += (s, e) => { Theme.Changed += OnThemeChanged; OnThemeChanged(); };
-            Unloaded += (s, e) => Theme.Changed -= OnThemeChanged;
+            Loaded += OnLoaded;
+            Unloaded += OnUnloaded;
+        }
+
+        private void OnLoaded(object sender, EventArgs e)
+        {
+            Theme.Changed += OnThemeChanged;
+            OnThemeChanged();
+        }
+
+        private void OnUnloaded(object sender, EventArgs e)
+        {
+            Theme.Changed -= OnThemeChanged;
         }
 
         private void OnThemeChanged()
         {
-            foreach (ChatSummary chat in _chats) chat.RefreshColors();
-            PatternView?.Invalidate();
+            foreach (ChatSummary chat in chats)
+                chat.RefreshColors();
+            if (PatternView != null)
+                PatternView.Invalidate();
         }
 
         // Called by the HomePage every time it is shown (first login, and when pages close on top of it).
         public async Task OnShownAsync()
         {
-            if (!_subscribed)
+            if (!subscribed)
             {
-                _subscribed = true;
+                subscribed = true;
                 UserSession.Connection.Disconnected += OnConnectionLost;
             }
             await ShowMyAvatarAsync();
             await LoadChatsAsync();
 
-            // First login with no profile yet: invite the user to create one (once per login).
-            if (!_profileChecked)
+            // The first login with no profile yet: invite the user to make one (once per login).
+            if (!profileChecked)
             {
-                _profileChecked = true;
+                profileChecked = true;
                 await CheckProfileAsync();
             }
         }
 
         public void Stop()
         {
-            if (_subscribed)
+            if (subscribed)
             {
-                _subscribed = false;
+                subscribed = false;
                 UserSession.Connection.Disconnected -= OnConnectionLost;
             }
         }
@@ -111,21 +159,25 @@ namespace Zypher
         // Highlights the open chat in the list (-1 = none).
         public void SetSelected(int chatId)
         {
-            _selectedId = chatId;
-            foreach (ChatSummary chat in _chats) chat.Selected = chat.Id == chatId;
+            selectedId = chatId;
+            foreach (ChatSummary chat in chats)
+                chat.Selected = chat.Id == chatId;
         }
 
-        // Shows my own profile picture (or my first letter) in the top-left circle.
+        // Shows my own profile picture (or my first letter) in the circle at the top.
         private async Task ShowMyAvatarAsync()
         {
             try
             {
                 ProfileInfo me = await ProfileCache.GetAsync(UserSession.Username);
-                MyNameLabel.Text = string.IsNullOrEmpty(me.Display) ? UserSession.Username : me.Display;
+                string name = me.Display;
+                if (string.IsNullOrEmpty(name))
+                    name = UserSession.Username;
+                MyNameLabel.Text = name;
+
                 if (me.Avatar != null)
                 {
-                    byte[] bytes = me.Avatar;
-                    MyPhoto.Source = ImageSource.FromStream(() => new System.IO.MemoryStream(bytes));
+                    MyPhoto.Source = ChatItem.PictureFromBytes(me.Avatar);
                     MyPhoto.IsVisible = true;
                     MyInitialLabel.IsVisible = false;
                 }
@@ -133,8 +185,10 @@ namespace Zypher
                 {
                     MyPhoto.IsVisible = false;
                     MyInitialLabel.IsVisible = true;
-                    string name = string.IsNullOrEmpty(me.Display) ? UserSession.Username : me.Display;
-                    MyInitialLabel.Text = string.IsNullOrEmpty(name) ? "?" : name.Substring(0, 1).ToUpperInvariant();
+                    if (string.IsNullOrEmpty(name))
+                        MyInitialLabel.Text = "?";
+                    else
+                        MyInitialLabel.Text = name.Substring(0, 1).ToUpperInvariant();
                 }
             }
             catch (Exception ex)
@@ -143,17 +197,19 @@ namespace Zypher
             }
         }
 
+        // If I have no display name yet, open the profile page.
         private async Task CheckProfileAsync()
         {
             try
             {
                 string reply = await UserSession.Connection.RequestAsync("PROFILE|");
-                if (reply == null || !reply.StartsWith("PROFILE|")) return;
+                if (reply == null || !reply.StartsWith("PROFILE|"))
+                    return;
 
-                string[] f = reply.Substring(8).Split((char)9);
+                string[] f = reply.Substring(8).Split('\t');
                 bool hasName = f.Length > 1 && f[1].Length > 0;
                 if (!hasName)
-                    await Navigation.PushAsync(new ProfilePage(null, firstTime: true));
+                    await Navigation.PushAsync(new ProfilePage(null, true));
             }
             catch (Exception ex)
             {
@@ -163,72 +219,100 @@ namespace Zypher
 
         private async void OnProfileClicked(object sender, EventArgs e)
         {
-            await Navigation.PushAsync(new ProfilePage());
+            await Navigation.PushAsync(new ProfilePage(null, false));
         }
 
-        // A new message or a new chat arrived: refresh the list (last message, order).
-        // (The HomePage passes every line from the server here, on the main thread.)
+        // The lines after which the list must be loaded again (new message, new chat, deleted...).
+        private static string[] RefreshLines = { "MSG|", "IMG|", "GIF|", "NEW|", "DEL|", "GONE|", "KEYS|", "ONCE|", "POLL|" };
+
+        // The HomePage passes every line from the server here (on the main thread).
         public void HandleLine(string line)
         {
-            if (LocalNet.Offline) return;   // the list comes from the server; it is refreshed when the server is back
-            if (line.StartsWith("MSG|") || line.StartsWith("IMG|") || line.StartsWith("GIF|") || line.StartsWith("NEW|") ||
-                line.StartsWith("DEL|") || line.StartsWith("GONE|") || line.StartsWith("KEYS|") ||
-                line.StartsWith("ONCE|") || line.StartsWith("POLL|"))
-                _ = LoadChatsAsync();
+            if (LocalNet.Offline)
+                return;   // the list comes from the server; it is loaded again when the server is back
+
+            foreach (string start in RefreshLines)
+            {
+                if (line.StartsWith(start))
+                {
+                    Task load = LoadChatsAsync();
+                    return;
+                }
+            }
         }
 
         // Called by the HomePage when the server is back after being offline.
-        public Task RefreshAsync() => LoadChatsAsync();
+        public Task RefreshAsync()
+        {
+            return LoadChatsAsync();
+        }
 
         // The chat with this id from the list (null if it isn't there).
-        public ChatSummary Find(int chatId) => _chats.FirstOrDefault(c => c.Id == chatId);
+        public ChatSummary Find(int chatId)
+        {
+            foreach (ChatSummary chat in chats)
+            {
+                if (chat.Id == chatId)
+                    return chat;
+            }
+            return null;
+        }
 
         private void OnConnectionLost()
         {
-            // The HomePage shows a bar at the top while the server is offline (local network mode).
-            if (UserSession.SessionToken != null) return;
-            MainThread.BeginInvokeOnMainThread(() =>
-            {
-                EmptyLabel.Text = "Connection to the server was lost. Log out and log in again.";
-                EmptyLabel.IsVisible = true;
-            });
+            // With a session token the app reconnects by itself (the HomePage shows a bar meanwhile).
+            if (UserSession.SessionToken != null)
+                return;
+            MainThread.BeginInvokeOnMainThread(ShowConnectionLost);
         }
 
+        private void ShowConnectionLost()
+        {
+            EmptyLabel.Text = "Connection to the server was lost. Log out and log in again.";
+            EmptyLabel.IsVisible = true;
+        }
+
+        // CHATS -> one line per chat:  id, type, title, preview, other person, last sender, last kind, last text
         private async Task LoadChatsAsync()
         {
-            await _loadLock.WaitAsync();
+            await loadLock.WaitAsync();
             try
             {
                 string reply = await UserSession.Connection.RequestAsync("CHATS");
-                if (reply == null || !reply.StartsWith("CHATS|")) return;
+                if (reply == null || !reply.StartsWith("CHATS|"))
+                    return;
 
                 string body = reply.Substring(6);
-                _chats.Clear();
+                chats.Clear();
                 if (body.Length > 0)
                 {
-                    foreach (string row in body.Split((char)10))
+                    string[] rows = body.Split('\n');
+                    foreach (string row in rows)
                     {
-                        string[] f = row.Split((char)9);
-                        if (f.Length < 4 || !int.TryParse(f[0], out int id)) continue;
-                        // The server can't read messages, so the preview is unlocked here on the device.
+                        string[] f = row.Split('\t');
+                        int id;
+                        if (f.Length < 4 || !int.TryParse(f[0], out id))
+                            continue;
+
+                        // The server can't read the messages, so the preview is unlocked here on the device.
                         string preview = f[3];
                         if (f.Length > 7 && f[6].Length > 0)
                             preview = await BuildPreviewAsync(id, f[1], f[5], f[6], f[7]);
 
-                        _chats.Add(new ChatSummary
-                        {
-                            Id = id,
-                            Type = f[1],
-                            Title = f[2],
-                            Preview = preview,
-                            Selected = id == _selectedId,
-                            OtherUser = f.Length > 4 && f[4].Length > 0 ? f[4] : null
-                        });
+                        ChatSummary chat = new ChatSummary();
+                        chat.Id = id;
+                        chat.Type = f[1];
+                        chat.Title = f[2];
+                        chat.Preview = preview;
+                        chat.Selected = id == selectedId;
+                        if (f.Length > 4 && f[4].Length > 0)
+                            chat.OtherUser = f[4];
+                        chats.Add(chat);
                     }
                 }
 
                 EmptyLabel.Text = "No chats yet. Press NEW CHAT to message someone by username, or NEW GROUP to start a group.";
-                EmptyLabel.IsVisible = _chats.Count == 0;
+                EmptyLabel.IsVisible = chats.Count == 0;
             }
             catch (Exception ex)
             {
@@ -236,7 +320,7 @@ namespace Zypher
             }
             finally
             {
-                _loadLock.Release();
+                loadLock.Release();
             }
         }
 
@@ -244,58 +328,90 @@ namespace Zypher
         private async Task<string> BuildPreviewAsync(int chatId, string type, string sender, string kind, string content)
         {
             string what;
-            if (kind == "image") what = "Photo";
-            else if (kind == "gif") what = "GIF";
-            else if (kind == "once") what = "View-once photo";
-            else if (kind == "poll") what = "Poll";
-            else if (content.Length == 0) what = "Message";
+            if (kind == "image")
+                what = "Photo";
+            else if (kind == "gif")
+                what = "GIF";
+            else if (kind == "once")
+                what = "View-once photo";
+            else if (kind == "poll")
+                what = "Poll";
+            else if (content.Length == 0)
+                what = "Message";
             else if (ChatCrypto.IsEncrypted(content))
             {
-                await ChatCrypto.GetChatKeyAsync(chatId, create: false);
+                await ChatCrypto.GetChatKeyAsync(chatId, false);
                 string plain = ChatCrypto.DecryptText(chatId, content);
-                what = plain == null ? "🔒 Encrypted message" : OneLine(plain, 60);
+                if (plain == null)
+                    what = "🔒 Encrypted message";
+                else
+                    what = OneLine(plain, 60);
             }
-            else what = content;     // an old message from before encryption
+            else
+                what = content;   // an old message from before encryption
 
-            if (string.Equals(sender, UserSession.Username, StringComparison.OrdinalIgnoreCase)) return "You: " + what;
-            return type == "group" ? sender + ": " + what : what;
+            if (string.Equals(sender, UserSession.Username, StringComparison.OrdinalIgnoreCase))
+                return "You: " + what;
+            if (type == "group")
+                return sender + ": " + what;
+            return what;
         }
 
         private static string OneLine(string s, int max)
         {
-            s = s.Replace((char)13, ' ').Replace((char)10, ' ').Replace((char)9, ' ');
-            return s.Length > max ? s.Substring(0, max) + "..." : s;
+            s = s.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ');
+            if (s.Length > max)
+                return s.Substring(0, max) + "...";
+            return s;
         }
 
-        // ---------- open a chat ----------
+        // =================== OPEN OR DELETE A CHAT ===================
 
         private void OnRowTapped(object sender, EventArgs e)
         {
-            if ((sender as BindableObject)?.BindingContext is not ChatSummary chat) return;
+            BindableObject row = (BindableObject)sender;
+            ChatSummary chat = row.BindingContext as ChatSummary;
+            if (chat == null)
+                return;
+
             SetSelected(chat.Id);
-            ChatChosen?.Invoke(chat);
+            if (ChatChosen != null)
+                ChatChosen(chat);
         }
 
-        // Each row gets a right-click menu.
+        // Each row gets a right-click menu with "Delete".
         private void OnRowContextChanged(object sender, EventArgs e)
         {
-            if (sender is not Grid row) return;
+            Grid row = sender as Grid;
+            if (row == null)
+                return;
 
-            if (row.BindingContext is ChatSummary chat)
-            {
-                var menu = new MenuFlyout();
-                var delete = new MenuFlyoutItem
-                {
-                    Text = chat.Type == "group" ? "Delete group (leave it)" : "Delete chat (for everyone)"
-                };
-                delete.Clicked += async (s, ev) => await DeleteChatAsync(chat);
-                menu.Add(delete);
-                FlyoutBase.SetContextFlyout(row, menu);
-            }
-            else
+            ChatSummary chat = row.BindingContext as ChatSummary;
+            if (chat == null)
             {
                 FlyoutBase.SetContextFlyout(row, null);
+                return;
             }
+
+            MenuFlyoutItem delete = new MenuFlyoutItem();
+            if (chat.Type == "group")
+                delete.Text = "Delete group (leave it)";
+            else
+                delete.Text = "Delete chat (for everyone)";
+            delete.BindingContext = chat;   // so the click knows which chat
+            delete.Clicked += OnDeleteMenuClicked;
+
+            MenuFlyout menu = new MenuFlyout();
+            menu.Add(delete);
+            FlyoutBase.SetContextFlyout(row, menu);
+        }
+
+        private async void OnDeleteMenuClicked(object sender, EventArgs e)
+        {
+            MenuFlyoutItem item = (MenuFlyoutItem)sender;
+            ChatSummary chat = item.BindingContext as ChatSummary;
+            if (chat != null)
+                await DeleteChatAsync(chat);
         }
 
         private async Task DeleteChatAsync(ChatSummary chat)
@@ -306,16 +422,23 @@ namespace Zypher
                 bool sure = await DisplayAlert("Delete group",
                     "If you delete this group you will be removed from it. It is only deleted for you; the other members keep the group.",
                     "Delete", "Cancel");
-                if (!sure) return;
+                if (!sure)
+                    return;
             }
 
             try
             {
-                string reply = await UserSession.Connection.RequestAsync(
-                    isGroup ? $"LEAVEGROUP|{chat.Id}" : $"DELCHAT|{chat.Id}");
+                string command;
+                if (isGroup)
+                    command = "LEAVEGROUP|" + chat.Id;
+                else
+                    command = "DELCHAT|" + chat.Id;
+
+                string reply = await UserSession.Connection.RequestAsync(command);
                 if (reply == "OK")
                 {
-                    ChatDeleted?.Invoke(chat.Id);
+                    if (ChatDeleted != null)
+                        ChatDeleted(chat.Id);
                     await LoadChatsAsync();
                 }
                 else
@@ -330,16 +453,23 @@ namespace Zypher
             }
         }
 
-        // ---------- new chat / new group panel ----------
+        // =================== NEW CHAT / NEW GROUP ===================
 
-        private void OnNewChatClicked(object sender, EventArgs e) => TogglePanel(group: false);
-        private void OnNewGroupClicked(object sender, EventArgs e) => TogglePanel(group: true);
+        private void OnNewChatClicked(object sender, EventArgs e)
+        {
+            TogglePanel(false);
+        }
 
+        private void OnNewGroupClicked(object sender, EventArgs e)
+        {
+            TogglePanel(true);
+        }
+
+        // Opens the "new chat" or "new group" panel (pressing the same button again closes it).
         private void TogglePanel(bool group)
         {
             bool sameModeOpen = NewPanel.IsVisible && GroupPanel.IsVisible == group;
             PanelErrorLabel.IsVisible = false;
-
             if (sameModeOpen)
             {
                 NewPanel.IsVisible = false;
@@ -349,7 +479,10 @@ namespace Zypher
             DmPanel.IsVisible = !group;
             GroupPanel.IsVisible = group;
             NewPanel.IsVisible = true;
-            if (group) GroupNameEntry.Focus(); else DmEntry.Focus();
+            if (group)
+                GroupNameEntry.Focus();
+            else
+                DmEntry.Focus();
         }
 
         private void ShowPanelError(string message)
@@ -358,10 +491,19 @@ namespace Zypher
             PanelErrorLabel.IsVisible = true;
         }
 
+        // The number after "OK|" in an answer like "OK|12", or -1.
+        private static int IdFromReply(string reply)
+        {
+            int id;
+            if (reply != null && reply.StartsWith("OK|") && int.TryParse(reply.Substring(3), out id))
+                return id;
+            return -1;
+        }
+
         private async void OnStartDmClicked(object sender, EventArgs e)
         {
             PanelErrorLabel.IsVisible = false;
-            string username = DmEntry.Text?.Trim() ?? "";
+            string username = Input.TextOf(DmEntry);
             if (username.Length == 0)
             {
                 ShowPanelError("Enter the username of the person you want to message.");
@@ -371,12 +513,13 @@ namespace Zypher
             StartDmButton.IsEnabled = false;
             try
             {
-                string reply = await UserSession.Connection.RequestAsync($"DM|{username}");
-                if (reply != null && reply.StartsWith("OK|") && int.TryParse(reply.Substring(3), out int id))
+                string reply = await UserSession.Connection.RequestAsync("DM|" + username);
+                int id = IdFromReply(reply);
+                if (id != -1)
                 {
-                    DmEntry.Text = string.Empty;
+                    DmEntry.Text = "";
                     NewPanel.IsVisible = false;
-                    await OpenCreatedChatAsync(id, username, isGroup: false);
+                    await OpenCreatedChatAsync(id, username, false);
                 }
                 else
                 {
@@ -397,10 +540,10 @@ namespace Zypher
         private async void OnCreateGroupClicked(object sender, EventArgs e)
         {
             PanelErrorLabel.IsVisible = false;
-            string name = GroupNameEntry.Text?.Trim() ?? "";
-            string members = GroupMembersEntry.Text?.Trim() ?? "";
+            string name = Input.TextOf(GroupNameEntry);
+            string members = Input.TextOf(GroupMembersEntry);
 
-            if (name.Length == 0 || name.Contains('|'))
+            if (name.Length == 0 || name.Contains("|"))
             {
                 ShowPanelError("Enter a group name (up to 30 characters, no | symbol).");
                 return;
@@ -414,13 +557,14 @@ namespace Zypher
             CreateGroupButton.IsEnabled = false;
             try
             {
-                string reply = await UserSession.Connection.RequestAsync($"GROUP|{name}|{members}");
-                if (reply != null && reply.StartsWith("OK|") && int.TryParse(reply.Substring(3), out int id))
+                string reply = await UserSession.Connection.RequestAsync("GROUP|" + name + "|" + members);
+                int id = IdFromReply(reply);
+                if (id != -1)
                 {
-                    GroupNameEntry.Text = string.Empty;
-                    GroupMembersEntry.Text = string.Empty;
+                    GroupNameEntry.Text = "";
+                    GroupMembersEntry.Text = "";
                     NewPanel.IsVisible = false;
-                    await OpenCreatedChatAsync(id, name, isGroup: true);
+                    await OpenCreatedChatAsync(id, name, true);
                 }
                 else
                 {
@@ -438,24 +582,37 @@ namespace Zypher
             }
         }
 
-        // Refreshes the list, then opens the chat that was just created (or reopened).
+        // Loads the list again, then opens the chat that was just created (or reopened).
         private async Task OpenCreatedChatAsync(int id, string fallbackTitle, bool isGroup)
         {
             await LoadChatsAsync();
-            ChatSummary created = _chats.FirstOrDefault(c => c.Id == id) ?? new ChatSummary
+
+            ChatSummary created = Find(id);
+            if (created == null)
             {
-                Id = id,
-                Type = isGroup ? "group" : "dm",
-                Title = fallbackTitle,
-                OtherUser = isGroup ? null : fallbackTitle
-            };
+                created = new ChatSummary();
+                created.Id = id;
+                created.Title = fallbackTitle;
+                if (isGroup)
+                {
+                    created.Type = "group";
+                }
+                else
+                {
+                    created.Type = "dm";
+                    created.OtherUser = fallbackTitle;
+                }
+            }
+
             SetSelected(id);
-            ChatChosen?.Invoke(created);
+            if (ChatChosen != null)
+                ChatChosen(created);
         }
 
         private void OnLogoutClicked(object sender, EventArgs e)
         {
-            LogoutRequested?.Invoke();
+            if (LogoutRequested != null)
+                LogoutRequested();
         }
     }
 }
