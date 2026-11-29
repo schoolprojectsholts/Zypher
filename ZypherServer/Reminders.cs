@@ -1,0 +1,242 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using MySqlConnector;
+
+namespace ZypherServer
+{
+    // Reminders inside a chat ("remind me / remind everyone about this message at 18:30").
+    //
+    //   REMIND|chat|dueUnixSeconds|everyone(0/1)|ENC1:...   ->  OK|howManyPeople
+    //   sent when it is time:  RMD|chat|id|createdBy|ENC1:...
+    //
+    // The text is encrypted by the app, so the server knows WHEN to remind, but not WHAT about.
+    //
+    // The waiting reminders are kept in a priority queue sorted by time (a min-heap):
+    // the reminder that is due first is always at the top. Looking at the top is O(1),
+    // adding or removing one is O(log n). Once a second, a loop checks if the top one is due.
+    internal partial class Program
+    {
+        // Each item is a reminder id, and its priority is the time it is due (UTC).
+        private static PriorityQueue<long, DateTime> ReminderQueue = new PriorityQueue<long, DateTime>();
+
+        private static async Task InitRemindersAsync(MySqlConnection conn)
+        {
+            // One row per person to remind (a reminder for a whole group = one row per member).
+            await RunSqlAsync(conn, @"
+                CREATE TABLE IF NOT EXISTS reminders (
+                    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                    conversation_id INT NOT NULL,
+                    created_by VARCHAR(20) NOT NULL,
+                    target VARCHAR(20) NOT NULL,
+                    due_at DATETIME NOT NULL,
+                    payload TEXT NOT NULL,
+                    delivered TINYINT(1) NOT NULL DEFAULT 0,
+                    INDEX idx_target (target, delivered)
+                );");
+
+            // After a restart, every reminder that wasn't sent yet goes back into the queue.
+            using (MySqlCommand sel = new MySqlCommand("SELECT id, due_at FROM reminders WHERE delivered=0;", conn))
+            using (MySqlDataReader r = await sel.ExecuteReaderAsync())
+            {
+                while (await r.ReadAsync())
+                {
+                    long id = r.GetInt64(0);
+                    DateTime due = DateTime.SpecifyKind(r.GetDateTime(1), DateTimeKind.Utc);
+                    AddToQueue(id, due);
+                }
+            }
+        }
+
+        // The queue is used by several threads, so every use of it is inside lock.
+        private static void AddToQueue(long id, DateTime due)
+        {
+            lock (ReminderQueue)
+            {
+                ReminderQueue.Enqueue(id, due);
+            }
+        }
+
+        // If the reminder at the top is due, takes it out of the queue and returns its id. Otherwise returns -1.
+        private static long TakeDueReminder()
+        {
+            lock (ReminderQueue)
+            {
+                long id;
+                DateTime due;
+                if (ReminderQueue.TryPeek(out id, out due) && due <= DateTime.UtcNow)
+                {
+                    ReminderQueue.Dequeue();
+                    return id;
+                }
+                return -1;
+            }
+        }
+
+        // REMIND|chat|dueUnixSeconds|everyone|ENC1:...
+        private static async Task<string> AddReminderAsync(string username, string line)
+        {
+            string[] p = line.Split('|', 5);
+            if (p.Length < 5)
+                return "ERR|Bad reminder";
+
+            int convId;
+            long dueUnix;
+            if (!int.TryParse(p[1], out convId) || !long.TryParse(p[2], out dueUnix))
+                return "ERR|Bad reminder";
+
+            bool everyone = p[3] == "1";
+            string payload = p[4];
+            if (!payload.StartsWith("ENC1:") || payload.Length > 4000)
+                return "ERR|Bad reminder";
+
+            // Allowed: from a minute ago (clocks are never exactly equal) up to one year from now.
+            long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            long oneYear = 366L * 24 * 3600;
+            if (dueUnix < nowUnix - 60 || dueUnix > nowUnix + oneYear)
+                return "ERR|Pick a time within the next year";
+            DateTime due = DateTimeOffset.FromUnixTimeSeconds(dueUnix).UtcDateTime;
+
+            using (MySqlConnection conn = await OpenAsync())
+            {
+                List<string> members = await GetMembersAsync(conn, convId);
+                if (!IsMember(members, username))
+                    return "ERR|Chat not found";
+
+                List<string> targets;
+                if (everyone)
+                {
+                    targets = members;
+                }
+                else
+                {
+                    targets = new List<string>();
+                    targets.Add(username);
+                }
+
+                foreach (string target in targets)
+                {
+                    long id;
+                    using (MySqlCommand ins = new MySqlCommand(
+                        "INSERT INTO reminders (conversation_id, created_by, target, due_at, payload) " +
+                        "VALUES (@c,@b,@t,@d,@p); SELECT LAST_INSERT_ID();", conn))
+                    {
+                        ins.Parameters.AddWithValue("@c", convId);
+                        ins.Parameters.AddWithValue("@b", username);
+                        ins.Parameters.AddWithValue("@t", target);
+                        ins.Parameters.AddWithValue("@d", due);
+                        ins.Parameters.AddWithValue("@p", payload);
+                        id = Convert.ToInt64(await ins.ExecuteScalarAsync());
+                    }
+                    AddToQueue(id, due);
+                }
+
+                Console.WriteLine("[REMIND] " + username + " set a reminder in chat " + convId +
+                                  " for " + targets.Count + " people at " + due.ToString("u"));
+                return "OK|" + targets.Count;
+            }
+        }
+
+        // Runs for the whole life of the server: once a second, sends every reminder that is due.
+        private static async Task RunReminderLoopAsync()
+        {
+            while (true)
+            {
+                long id = TakeDueReminder();
+                while (id != -1)
+                {
+                    try
+                    {
+                        await DeliverReminderAsync(id);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine("[REMIND] " + ex.Message);
+                    }
+                    id = TakeDueReminder();   // maybe more are due right now
+                }
+
+                await Task.Delay(1000);
+            }
+        }
+
+        // Sends one reminder if its person is online. If not, it waits in the table until they log in.
+        private static async Task DeliverReminderAsync(long id)
+        {
+            using (MySqlConnection conn = await OpenAsync())
+            {
+                int convId;
+                string createdBy, target, payload;
+                using (MySqlCommand sel = new MySqlCommand(
+                    "SELECT conversation_id, created_by, target, payload FROM reminders WHERE id=@i AND delivered=0;", conn))
+                {
+                    sel.Parameters.AddWithValue("@i", id);
+                    using (MySqlDataReader r = await sel.ExecuteReaderAsync())
+                    {
+                        if (!await r.ReadAsync())
+                            return;
+                        convId = r.GetInt32(0);
+                        createdBy = r.GetString(1);
+                        target = r.GetString(2);
+                        payload = r.GetString(3);
+                    }
+                }
+
+                if (GetClient(target) == null)
+                    return;   // offline: sent when they log in (DeliverMissedRemindersAsync)
+
+                await NotifyAsync(target, "RMD|" + convId + "|" + id + "|" + createdBy + "|" + payload);
+                await MarkReminderDeliveredAsync(conn, id);
+            }
+        }
+
+        // Right after a login: every reminder that became due while this person was offline.
+        private static async Task DeliverMissedRemindersAsync(string username)
+        {
+            try
+            {
+                using (MySqlConnection conn = await OpenAsync())
+                {
+                    // First read the lines and the ids, then send them (one reader at a time per connection).
+                    List<long> ids = new List<long>();
+                    List<string> lines = new List<string>();
+                    using (MySqlCommand sel = new MySqlCommand(
+                        "SELECT id, conversation_id, created_by, payload FROM reminders " +
+                        "WHERE target=@u AND delivered=0 AND due_at<=@now ORDER BY due_at;", conn))
+                    {
+                        sel.Parameters.AddWithValue("@u", username);
+                        sel.Parameters.AddWithValue("@now", DateTime.UtcNow);
+                        using (MySqlDataReader r = await sel.ExecuteReaderAsync())
+                        {
+                            while (await r.ReadAsync())
+                            {
+                                long id = r.GetInt64(0);
+                                ids.Add(id);
+                                lines.Add("RMD|" + r.GetInt32(1) + "|" + id + "|" + r.GetString(2) + "|" + r.GetString(3));
+                            }
+                        }
+                    }
+
+                    for (int i = 0; i < ids.Count; i++)
+                    {
+                        await NotifyAsync(username, lines[i]);
+                        await MarkReminderDeliveredAsync(conn, ids[i]);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[REMIND] " + ex.Message);
+            }
+        }
+
+        private static async Task MarkReminderDeliveredAsync(MySqlConnection conn, long id)
+        {
+            using (MySqlCommand upd = new MySqlCommand("UPDATE reminders SET delivered=1 WHERE id=@i;", conn))
+            {
+                upd.Parameters.AddWithValue("@i", id);
+                await upd.ExecuteNonQueryAsync();
+            }
+        }
+    }
+}

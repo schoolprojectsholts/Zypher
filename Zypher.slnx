@@ -1,3 +1,4 @@
 <Solution>
+  <Project Path="../ZypherServer/ZypherServer/ZypherServer.csproj" />
   <Project Path="Zypher/Zypher.csproj" />
 </Solution>

@@ -1,0 +1,986 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net.Sockets;
+using System.Threading.Tasks;
+using MySqlConnector;
+
+namespace ZypherServer
+{
+    // The chat features: sending messages, opening a chat, read receipts, typing, deleting,
+    // group info, disappearing messages, view-once photos and drawing together.
+    //
+    // Lines the server sends to the apps:
+    //   MSG|chat|id|sender|text       IMG|chat|id|sender|photo       GIF|chat|id|sender|url   (HIST... = history)
+    //   TYP|chat|sender               somebody is typing
+    //   SEEN|chat|user|lastMessageId  user has read the chat up to that message
+    //   DEL|chat|id                   a message was deleted
+    //   GONE|chat                     the whole chat was deleted
+    //   GUPD|chat                     the group's picture or bio changed
+    internal partial class Program
+    {
+        // =================== SETUP ===================
+
+        private static async Task InitExtrasAsync(MySqlConnection conn)
+        {
+            string[] statements =
+            {
+                "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS bio VARCHAR(150) NOT NULL DEFAULT '';",
+                "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS avatar_file VARCHAR(64) NULL;",
+                "ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS last_read_id BIGINT NOT NULL DEFAULT 0;",
+                "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ttl_seconds INT NOT NULL DEFAULT 0;",
+                "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS expires_at DATETIME NULL;",
+                "CREATE TABLE IF NOT EXISTS once_views (message_id BIGINT NOT NULL, username VARCHAR(20) NOT NULL, PRIMARY KEY (message_id, username));"
+            };
+            foreach (string sql in statements)
+            {
+                try
+                {
+                    await RunSqlAsync(conn, sql);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("[SERVER] Could not update the tables: " + ex.Message);
+                }
+            }
+        }
+
+        // =================== HELPERS ===================
+
+        // Is this user in the list? (without caring about capital letters)
+        private static bool IsMember(List<string> members, string username)
+        {
+            foreach (string member in members)
+            {
+                if (SameName(member, username))
+                    return true;
+            }
+            return false;
+        }
+
+        // The disappearing-messages timer of a chat, in seconds (0 = off).
+        private static async Task<int> GetTimerAsync(MySqlConnection conn, int convId)
+        {
+            using (MySqlCommand cmd = new MySqlCommand("SELECT ttl_seconds FROM conversations WHERE id=@c;", conn))
+            {
+                cmd.Parameters.AddWithValue("@c", convId);
+                object value = await cmd.ExecuteScalarAsync();
+                if (value == null || value == DBNull.Value)
+                    return 0;
+                return Convert.ToInt32(value);
+            }
+        }
+
+        // Saves a message and returns its new id.
+        private static async Task<long> InsertMessageAsync(MySqlConnection conn, int convId, string sender, string content, string kind)
+        {
+            // If the chat has a disappearing-messages timer, the message gets an expiry time.
+            int ttl = await GetTimerAsync(conn, convId);
+            object expires = DBNull.Value;
+            if (ttl > 0)
+                expires = DateTime.UtcNow.AddSeconds(ttl);
+
+            using (MySqlCommand ins = new MySqlCommand(
+                "INSERT INTO chat_messages (conversation_id, sender, content, kind, sent_at, expires_at) " +
+                "VALUES (@c,@s,@t,@k,@d,@x); SELECT LAST_INSERT_ID();", conn))
+            {
+                ins.Parameters.AddWithValue("@c", convId);
+                ins.Parameters.AddWithValue("@s", sender);
+                ins.Parameters.AddWithValue("@t", content);
+                ins.Parameters.AddWithValue("@k", kind);
+                ins.Parameters.AddWithValue("@d", DateTime.UtcNow);
+                ins.Parameters.AddWithValue("@x", expires);
+                return Convert.ToInt64(await ins.ExecuteScalarAsync());
+            }
+        }
+
+        // Sends a line to everybody in the list (also to the sender, so every message gets its id back).
+        private static async Task BroadcastAsync(List<string> members, string line)
+        {
+            foreach (string member in members)
+                await NotifyAsync(member, line);
+        }
+
+        // Sends a line to everybody in the list except me.
+        private static async Task BroadcastToOthersAsync(List<string> members, string me, string line)
+        {
+            foreach (string member in members)
+            {
+                if (!SameName(member, me))
+                    await NotifyAsync(member, line);
+            }
+        }
+
+        // Reads the chat number from a line like "TYPING|12". Returns -1 if it is missing or not a number.
+        private static int ChatIdOf(string[] p)
+        {
+            int convId;
+            if (p.Length < 2 || !int.TryParse(p[1], out convId))
+                return -1;
+            return convId;
+        }
+
+        // An encrypted photo arrives as "ENC1:" + base64. Returns its bytes, or null if it is not OK.
+        private static byte[] ReadEncryptedPhoto(string data)
+        {
+            if (!data.StartsWith("ENC1:"))
+                return null;
+
+            byte[] bytes;
+            try
+            {
+                bytes = Convert.FromBase64String(data.Substring(5));
+            }
+            catch
+            {
+                return null;
+            }
+
+            if (bytes.Length < 40 || bytes.Length > MaxImageBytes + 100)
+                return null;
+            return bytes;
+        }
+
+        // =================== SENDING MESSAGES ===================
+
+        // MSG|chat|ENC1:...
+        private static async Task SendTextAsync(string username, string line)
+        {
+            string[] p = line.Split('|', 3);
+            int convId = ChatIdOf(p);
+            if (convId == -1 || p.Length < 3)
+                return;
+
+            // Messages arrive already encrypted by the sender's app ("ENC1:..."). The server cannot read them.
+            string text = p[2];
+            if (!text.StartsWith("ENC1:") || text.Length > 24000)
+                return;
+
+            try
+            {
+                using (MySqlConnection conn = await OpenAsync())
+                {
+                    List<string> members = await GetMembersAsync(conn, convId);
+                    if (!IsMember(members, username))
+                        return;
+
+                    long id = await InsertMessageAsync(conn, convId, username, text, "text");
+                    Console.WriteLine("[" + username + " -> chat " + convId + "] encrypted message (" + text.Length + " chars)");
+                    await BroadcastAsync(members, "MSG|" + convId + "|" + id + "|" + username + "|" + text);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[DB] Failed to save message from " + username + ": " + ex.Message);
+            }
+        }
+
+        // IMG|chat|ENC1:base64   (the photo is saved as a file, the table keeps only its name)
+        private static async Task SendImageMessageAsync(string username, string line)
+        {
+            string[] p = line.Split('|', 3);
+            int convId = ChatIdOf(p);
+            if (convId == -1 || p.Length < 3)
+                return;
+
+            byte[] bytes = ReadEncryptedPhoto(p[2]);
+            if (bytes == null)
+                return;
+
+            try
+            {
+                using (MySqlConnection conn = await OpenAsync())
+                {
+                    List<string> members = await GetMembersAsync(conn, convId);
+                    if (!IsMember(members, username))
+                        return;
+
+                    // The scrambled bytes are saved as they are (.enc). Only the apps can unlock them.
+                    Directory.CreateDirectory(ImageFolder);
+                    string fileName = Guid.NewGuid().ToString("N") + ".enc";
+                    await File.WriteAllBytesAsync(Path.Combine(ImageFolder, fileName), bytes);
+
+                    long id = await InsertMessageAsync(conn, convId, username, fileName, "image");
+                    Console.WriteLine("[" + username + " -> chat " + convId + "] photo (" + (bytes.Length / 1024) + " KB)");
+                    await BroadcastAsync(members, "IMG|" + convId + "|" + id + "|" + username + "|" + p[2]);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[DB] Failed to save photo from " + username + ": " + ex.Message);
+            }
+        }
+
+        // IMGONCE|chat|ENC1:base64 : a photo that each receiver can open only once.
+        private static async Task SendOnceMessageAsync(string username, string line)
+        {
+            string[] p = line.Split('|', 3);
+            int convId = ChatIdOf(p);
+            if (convId == -1 || p.Length < 3)
+                return;
+
+            byte[] bytes = ReadEncryptedPhoto(p[2]);
+            if (bytes == null)
+                return;
+
+            try
+            {
+                using (MySqlConnection conn = await OpenAsync())
+                {
+                    List<string> members = await GetMembersAsync(conn, convId);
+                    if (!IsMember(members, username))
+                        return;
+
+                    Directory.CreateDirectory(ImageFolder);
+                    string fileName = Guid.NewGuid().ToString("N") + ".enc";
+                    await File.WriteAllBytesAsync(Path.Combine(ImageFolder, fileName), bytes);
+
+                    long id = await InsertMessageAsync(conn, convId, username, fileName, "once");
+                    Console.WriteLine("[" + username + " -> chat " + convId + "] view-once photo (" + (bytes.Length / 1024) + " KB)");
+
+                    // The photo itself is NOT sent now. A receiver asks for it when they tap it (VIEWONCE).
+                    await BroadcastAsync(members, "ONCE|" + convId + "|" + id + "|" + username + "|pending");
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[DB] Failed to save view-once photo from " + username + ": " + ex.Message);
+            }
+        }
+
+        // GIF|chat|ENC1:...   (the GIPHY link is encrypted too; the receiving app checks it)
+        private static async Task SendGifMessageAsync(string username, string line)
+        {
+            string[] p = line.Split('|', 3);
+            int convId = ChatIdOf(p);
+            if (convId == -1 || p.Length < 3)
+                return;
+
+            string gifUrl = p[2].Trim();
+            if (!gifUrl.StartsWith("ENC1:") || gifUrl.Length > 2000)
+                return;
+
+            try
+            {
+                using (MySqlConnection conn = await OpenAsync())
+                {
+                    List<string> members = await GetMembersAsync(conn, convId);
+                    if (!IsMember(members, username))
+                        return;
+
+                    long id = await InsertMessageAsync(conn, convId, username, gifUrl, "gif");
+                    Console.WriteLine("[" + username + " -> chat " + convId + "] GIF");
+                    await BroadcastAsync(members, "GIF|" + convId + "|" + id + "|" + username + "|" + gifUrl);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[DB] Failed to save GIF from " + username + ": " + ex.Message);
+            }
+        }
+
+        // =================== OPENING A CHAT ===================
+
+        // OPEN|chat : answers "OK|memberCount|timer", then one line per old message, then the votes
+        // and who has read what.
+        private static async Task OpenChatAsync(Socket client, string username, string line)
+        {
+            string[] p = line.Split('|', 3);
+            int convId = ChatIdOf(p);
+            try
+            {
+                using (MySqlConnection conn = await OpenAsync())
+                {
+                    List<string> members = new List<string>();
+                    if (convId != -1)
+                        members = await GetMembersAsync(conn, convId);
+                    if (!IsMember(members, username))
+                    {
+                        await SendMessageAsync(client, "ERR|Chat not found");
+                        return;
+                    }
+
+                    int ttl = await GetTimerAsync(conn, convId);
+
+                    // 1. The last messages (newest 50, then turned back to oldest-first).
+                    List<string> rows = new List<string>();
+                    List<long> pollIds = new List<long>();
+                    List<long> onceIds = new List<long>();          // view-once photos: handled in step 2
+                    List<string> onceSenders = new List<string>();
+                    List<bool> onceCleared = new List<bool>();
+
+                    using (MySqlCommand cmd = new MySqlCommand(
+                        "SELECT id, sender, content, kind FROM (SELECT id, sender, content, kind FROM chat_messages " +
+                        "WHERE conversation_id=@c AND (expires_at IS NULL OR expires_at > @now) ORDER BY id DESC LIMIT @n) t ORDER BY id ASC;", conn))
+                    {
+                        cmd.Parameters.AddWithValue("@c", convId);
+                        cmd.Parameters.AddWithValue("@now", DateTime.UtcNow);
+                        cmd.Parameters.AddWithValue("@n", HistoryCount);
+                        using (MySqlDataReader r = await cmd.ExecuteReaderAsync())
+                        {
+                            while (await r.ReadAsync())
+                            {
+                                long id = r.GetInt64(0);
+                                string sender = r.GetString(1);
+                                string content = r.GetString(2);
+                                string kind = r.GetString(3);
+                                string start = convId + "|" + id + "|" + sender + "|";
+
+                                if (kind == "gif")
+                                {
+                                    rows.Add("HISTGIF|" + start + content);
+                                }
+                                else if (kind == "poll")
+                                {
+                                    rows.Add("HISTPOLL|" + start + content);
+                                    pollIds.Add(id);
+                                }
+                                else if (kind == "once")
+                                {
+                                    rows.Add("ONCEROW|" + id);        // a place holder, filled in step 2
+                                    onceIds.Add(id);
+                                    onceSenders.Add(sender);
+                                    onceCleared.Add(content.Length == 0);
+                                }
+                                else if (kind == "image")
+                                {
+                                    string path = Path.Combine(ImageFolder, Path.GetFileName(content));
+                                    if (File.Exists(path))
+                                    {
+                                        // New photos are encrypted (.enc). Very old ones are plain JPEG files.
+                                        string prefix = "";
+                                        if (path.EndsWith(".enc"))
+                                            prefix = "ENC1:";
+                                        rows.Add("HISTIMG|" + start + prefix + Convert.ToBase64String(File.ReadAllBytes(path)));
+                                    }
+                                    else
+                                    {
+                                        rows.Add("HIST|" + start + "[photo no longer available]");
+                                    }
+                                }
+                                else
+                                {
+                                    rows.Add("HIST|" + start + content);
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. View-once photos: is each one still waiting to be opened (for me), or already opened?
+                    for (int i = 0; i < onceIds.Count; i++)
+                    {
+                        bool opened = onceCleared[i];
+                        if (!opened)
+                        {
+                            string sql;
+                            if (SameName(onceSenders[i], username))
+                                sql = "SELECT COUNT(*) FROM once_views WHERE message_id=@i;";        // my photo: did anybody open it?
+                            else
+                                sql = "SELECT COUNT(*) FROM once_views WHERE message_id=@i AND username=@u;";   // did I open it?
+
+                            using (MySqlCommand q = new MySqlCommand(sql, conn))
+                            {
+                                q.Parameters.AddWithValue("@i", onceIds[i]);
+                                q.Parameters.AddWithValue("@u", username);
+                                opened = Convert.ToInt64(await q.ExecuteScalarAsync()) > 0;
+                            }
+                        }
+
+                        string state = "pending";
+                        if (opened)
+                            state = "opened";
+
+                        int at = rows.IndexOf("ONCEROW|" + onceIds[i]);
+                        if (at >= 0)
+                            rows[at] = "HISTONCE|" + convId + "|" + onceIds[i] + "|" + onceSenders[i] + "|" + state;
+                    }
+
+                    // 3. The votes of the polls above, and how far each member has read.
+                    List<string> extra = await PollVoteLinesAsync(conn, convId, pollIds);
+                    using (MySqlCommand cmd = new MySqlCommand(
+                        "SELECT username, last_read_id FROM conversation_members WHERE conversation_id=@c;", conn))
+                    {
+                        cmd.Parameters.AddWithValue("@c", convId);
+                        using (MySqlDataReader r = await cmd.ExecuteReaderAsync())
+                        {
+                            while (await r.ReadAsync())
+                            {
+                                string who = r.GetString(0);
+                                long lastRead = r.GetInt64(1);
+                                if (lastRead > 0 && !SameName(who, username))
+                                    extra.Add("SEEN|" + convId + "|" + who + "|" + lastRead);
+                            }
+                        }
+                    }
+
+                    // 4. Send it all.
+                    await SendMessageAsync(client, "OK|" + members.Count + "|" + ttl);
+                    foreach (string row in rows)
+                        await SendMessageAsync(client, row);
+                    foreach (string e in extra)
+                        await SendMessageAsync(client, e);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[DB] Error in OPEN: " + ex.Message);
+                await SendMessageAsync(client, "ERR|Server error, please try again");
+            }
+        }
+
+        // =================== TYPING AND READ RECEIPTS ===================
+
+        // TYPING|chat : tells the others that this user is typing.
+        private static async Task HandleTypingAsync(string username, string line)
+        {
+            int convId = ChatIdOf(line.Split('|', 3));
+            if (convId == -1)
+                return;
+            try
+            {
+                using (MySqlConnection conn = await OpenAsync())
+                {
+                    List<string> members = await GetMembersAsync(conn, convId);
+                    if (!IsMember(members, username))
+                        return;
+                    await BroadcastToOthersAsync(members, username, "TYP|" + convId + "|" + username);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[DB] Error in TYPING: " + ex.Message);
+            }
+        }
+
+        // READ|chat : this user has seen everything in the chat so far.
+        private static async Task HandleReadAsync(string username, string line)
+        {
+            int convId = ChatIdOf(line.Split('|', 3));
+            if (convId == -1)
+                return;
+            try
+            {
+                using (MySqlConnection conn = await OpenAsync())
+                {
+                    List<string> members = await GetMembersAsync(conn, convId);
+                    if (!IsMember(members, username))
+                        return;
+
+                    long maxId;
+                    using (MySqlCommand sel = new MySqlCommand(
+                        "SELECT COALESCE(MAX(id),0) FROM chat_messages WHERE conversation_id=@c;", conn))
+                    {
+                        sel.Parameters.AddWithValue("@c", convId);
+                        maxId = Convert.ToInt64(await sel.ExecuteScalarAsync());
+                    }
+                    if (maxId == 0)
+                        return;
+
+                    // GREATEST = never go back (an old READ that arrives late can't lower the number).
+                    using (MySqlCommand upd = new MySqlCommand(
+                        "UPDATE conversation_members SET last_read_id=GREATEST(last_read_id,@m) " +
+                        "WHERE conversation_id=@c AND username=@u;", conn))
+                    {
+                        upd.Parameters.AddWithValue("@m", maxId);
+                        upd.Parameters.AddWithValue("@c", convId);
+                        upd.Parameters.AddWithValue("@u", username);
+                        await upd.ExecuteNonQueryAsync();
+                    }
+
+                    await BroadcastToOthersAsync(members, username, "SEEN|" + convId + "|" + username + "|" + maxId);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[DB] Error in READ: " + ex.Message);
+            }
+        }
+
+        // =================== COMMANDS THAT GET AN ANSWER ===================
+
+        // DELMSG|chat|id   DELCHAT|chat   LEAVEGROUP|chat   GINFO|chat   SETGROUP|chat|bio
+        // SETGROUPAVATAR|chat|base64   SETTTL|chat|seconds   VIEWONCE|chat|id
+        private static async Task<string> HandleExtraCommandAsync(string username, string line)
+        {
+            string[] p = line.Split('|', 3);
+            string command = p[0].ToUpperInvariant();
+            int convId = ChatIdOf(p);
+            if (convId == -1)
+                return "ERR|Chat not found";
+            string rest = Rest(p, 2);
+
+            switch (command)
+            {
+                case "DELMSG": return await DeleteMessageAsync(username, convId, rest.Trim());
+                case "DELCHAT": return await DeleteChatAsync(username, convId, false);
+                case "LEAVEGROUP": return await LeaveGroupAsync(username, convId);
+                case "GINFO": return await GroupInfoAsync(username, convId);
+                case "SETGROUP": return await SetGroupBioAsync(username, convId, rest);
+                case "SETGROUPAVATAR": return await SetGroupAvatarAsync(username, convId, rest.Trim());
+                case "SETTTL": return await SetTimerAsync(username, convId, rest.Trim());
+                case "VIEWONCE": return await ViewOncePhotoAsync(username, convId, rest.Trim());
+                default: return "ERR|Unknown command";
+            }
+        }
+
+        // Runs one DELETE/UPDATE command that uses @c (the chat) and @u (a user).
+        private static async Task RunChatSqlAsync(MySqlConnection conn, string sql, int convId, string username)
+        {
+            using (MySqlCommand cmd = new MySqlCommand(sql, conn))
+            {
+                cmd.Parameters.AddWithValue("@c", convId);
+                cmd.Parameters.AddWithValue("@u", username);
+                await cmd.ExecuteNonQueryAsync();
+            }
+        }
+
+        // DELMSG: you can delete your own messages, for everybody, for good.
+        private static async Task<string> DeleteMessageAsync(string username, int convId, string idText)
+        {
+            long msgId;
+            if (!long.TryParse(idText, out msgId))
+                return "ERR|Message not found";
+
+            using (MySqlConnection conn = await OpenAsync())
+            {
+                List<string> members = await GetMembersAsync(conn, convId);
+                if (!IsMember(members, username))
+                    return "ERR|Chat not found";
+
+                string sender = null, content = "", kind = "text";
+                using (MySqlCommand sel = new MySqlCommand(
+                    "SELECT sender, content, kind FROM chat_messages WHERE id=@i AND conversation_id=@c;", conn))
+                {
+                    sel.Parameters.AddWithValue("@i", msgId);
+                    sel.Parameters.AddWithValue("@c", convId);
+                    using (MySqlDataReader r = await sel.ExecuteReaderAsync())
+                    {
+                        if (await r.ReadAsync())
+                        {
+                            sender = r.GetString(0);
+                            content = r.GetString(1);
+                            kind = r.GetString(2);
+                        }
+                    }
+                }
+                if (sender == null)
+                    return "ERR|Message not found";
+                if (!SameName(sender, username))
+                    return "ERR|You can only delete your own messages";
+
+                await DeleteOneMessageAsync(conn, msgId, kind, content);
+
+                Console.WriteLine("[" + username + "] deleted message " + msgId + " in chat " + convId);
+                await BroadcastAsync(members, "DEL|" + convId + "|" + msgId);
+                return "OK";
+            }
+        }
+
+        // Removes one message: its row, its photo file (if it has one) and its view-once records.
+        private static async Task DeleteOneMessageAsync(MySqlConnection conn, long msgId, string kind, string content)
+        {
+            if (kind == "image" || kind == "once")
+                DeleteFile(ImageFolder, content);
+
+            using (MySqlCommand del = new MySqlCommand("DELETE FROM chat_messages WHERE id=@i;", conn))
+            {
+                del.Parameters.AddWithValue("@i", msgId);
+                await del.ExecuteNonQueryAsync();
+            }
+            using (MySqlCommand delViews = new MySqlCommand("DELETE FROM once_views WHERE message_id=@i;", conn))
+            {
+                delViews.Parameters.AddWithValue("@i", msgId);
+                await delViews.ExecuteNonQueryAsync();
+            }
+        }
+
+        // DELCHAT: removes the chat and everything in it, for everybody, for good.
+        // force = true skips the "only the creator may delete a group" check (used when the last member leaves).
+        private static async Task<string> DeleteChatAsync(string username, int convId, bool force)
+        {
+            using (MySqlConnection conn = await OpenAsync())
+            {
+                List<string> members = await GetMembersAsync(conn, convId);
+                if (!IsMember(members, username))
+                    return "ERR|Chat not found";
+
+                string type, createdBy, avatarFile;
+                using (MySqlCommand sel = new MySqlCommand(
+                    "SELECT type, created_by, avatar_file FROM conversations WHERE id=@c;", conn))
+                {
+                    sel.Parameters.AddWithValue("@c", convId);
+                    using (MySqlDataReader r = await sel.ExecuteReaderAsync())
+                    {
+                        if (!await r.ReadAsync())
+                            return "ERR|Chat not found";
+                        type = r.GetString(0);
+                        createdBy = r.GetString(1);
+                        avatarFile = null;
+                        if (!r.IsDBNull(2))
+                            avatarFile = r.GetString(2);
+                    }
+                }
+
+                if (!force && type == "group" && !SameName(createdBy, username))
+                    return "ERR|Only " + createdBy + " (who created the group) can delete it";
+
+                // Delete the photo files of this chat.
+                List<string> files = new List<string>();
+                using (MySqlCommand sel = new MySqlCommand(
+                    "SELECT content FROM chat_messages WHERE conversation_id=@c AND kind IN ('image','once') AND content<>'';", conn))
+                {
+                    sel.Parameters.AddWithValue("@c", convId);
+                    using (MySqlDataReader r = await sel.ExecuteReaderAsync())
+                    {
+                        while (await r.ReadAsync())
+                            files.Add(r.GetString(0));
+                    }
+                }
+                foreach (string file in files)
+                    DeleteFile(ImageFolder, file);
+                DeleteFile(AvatarFolder, avatarFile);
+
+                // Delete the rows in every table (the order matters: the messages before the chat itself).
+                string[] statements =
+                {
+                    "DELETE FROM once_views WHERE message_id IN (SELECT id FROM chat_messages WHERE conversation_id=@c);",
+                    "DELETE FROM chat_messages WHERE conversation_id=@c;",
+                    "DELETE FROM chat_keys WHERE conversation_id=@c;",
+                    "DELETE FROM conversation_members WHERE conversation_id=@c;",
+                    "DELETE FROM conversations WHERE id=@c;"
+                };
+                foreach (string sql in statements)
+                    await RunChatSqlAsync(conn, sql, convId, username);
+
+                Console.WriteLine("[" + username + "] deleted chat " + convId);
+                await BroadcastToOthersAsync(members, username, "GONE|" + convId);
+                return "OK";
+            }
+        }
+
+        // LEAVEGROUP: "deleting" a group only removes you from it. The others keep the group and its messages.
+        // When the last member leaves, the group is deleted for good.
+        private static async Task<string> LeaveGroupAsync(string username, int convId)
+        {
+            List<string> members;
+            using (MySqlConnection conn = await OpenAsync())
+            {
+                members = await GetMembersAsync(conn, convId);
+                if (!IsMember(members, username))
+                    return "ERR|Chat not found";
+
+                string type;
+                using (MySqlCommand sel = new MySqlCommand("SELECT type FROM conversations WHERE id=@c;", conn))
+                {
+                    sel.Parameters.AddWithValue("@c", convId);
+                    type = AsText(await sel.ExecuteScalarAsync());
+                }
+                if (type != "group")
+                    return "ERR|Only groups can be left";
+
+                if (members.Count > 1)
+                {
+                    await RunChatSqlAsync(conn, "DELETE FROM conversation_members WHERE conversation_id=@c AND username=@u;", convId, username);
+                    await RunChatSqlAsync(conn, "DELETE FROM chat_keys WHERE conversation_id=@c AND username=@u;", convId, username);
+                    Console.WriteLine("[" + username + "] left group " + convId);
+                    return "OK";
+                }
+            }
+
+            // I was the last member: delete the whole group.
+            return await DeleteChatAsync(username, convId, true);
+        }
+
+        // GINFO -> GINFO|name<TAB>bio<TAB>pictureBase64<TAB>creator<TAB>member1,member2,...
+        private static async Task<string> GroupInfoAsync(string username, int convId)
+        {
+            using (MySqlConnection conn = await OpenAsync())
+            {
+                List<string> members = await GetMembersAsync(conn, convId);
+                if (!IsMember(members, username))
+                    return "ERR|Chat not found";
+
+                string type, name, bio, createdBy, avatar;
+                using (MySqlCommand sel = new MySqlCommand(
+                    "SELECT type, name, bio, created_by, avatar_file FROM conversations WHERE id=@c;", conn))
+                {
+                    sel.Parameters.AddWithValue("@c", convId);
+                    using (MySqlDataReader r = await sel.ExecuteReaderAsync())
+                    {
+                        if (!await r.ReadAsync())
+                            return "ERR|Chat not found";
+                        type = r.GetString(0);
+                        name = "";
+                        if (!r.IsDBNull(1))
+                            name = r.GetString(1);
+                        bio = r.GetString(2);
+                        createdBy = r.GetString(3);
+                        avatar = "";
+                        if (!r.IsDBNull(4))
+                            avatar = ReadPicture(AvatarFolder, r.GetString(4));
+                    }
+                }
+                if (type != "group")
+                    return "ERR|This is not a group";
+
+                return "GINFO|" + name + "\t" + bio + "\t" + avatar + "\t" + createdBy + "\t" + string.Join(",", members);
+            }
+        }
+
+        // Any member may change the group's bio.
+        private static async Task<string> SetGroupBioAsync(string username, int convId, string bio)
+        {
+            using (MySqlConnection conn = await OpenAsync())
+            {
+                List<string> members = await GetMembersAsync(conn, convId);
+                if (!IsMember(members, username))
+                    return "ERR|Chat not found";
+
+                using (MySqlCommand upd = new MySqlCommand(
+                    "UPDATE conversations SET bio=@b WHERE id=@c AND type='group';", conn))
+                {
+                    upd.Parameters.AddWithValue("@b", CleanText(bio, 150));
+                    upd.Parameters.AddWithValue("@c", convId);
+                    int changed = await upd.ExecuteNonQueryAsync();
+                    if (changed == 0)
+                        return "ERR|This is not a group";
+                }
+
+                await BroadcastToOthersAsync(members, username, "GUPD|" + convId);
+                return "OK";
+            }
+        }
+
+        // Any member may change the group's picture (empty = remove it).
+        private static async Task<string> SetGroupAvatarAsync(string username, int convId, string base64)
+        {
+            using (MySqlConnection conn = await OpenAsync())
+            {
+                List<string> members = await GetMembersAsync(conn, convId);
+                if (!IsMember(members, username))
+                    return "ERR|Chat not found";
+
+                string newFile = null;
+                if (base64.Length > 0)
+                {
+                    newFile = await SaveJpegAsync(AvatarFolder, base64);
+                    if (newFile.StartsWith("ERR|"))
+                        return newFile;
+                }
+
+                string oldFile;
+                using (MySqlCommand sel = new MySqlCommand("SELECT avatar_file FROM conversations WHERE id=@c AND type='group';", conn))
+                {
+                    sel.Parameters.AddWithValue("@c", convId);
+                    oldFile = AsText(await sel.ExecuteScalarAsync());
+                }
+
+                using (MySqlCommand upd = new MySqlCommand(
+                    "UPDATE conversations SET avatar_file=@f WHERE id=@c AND type='group';", conn))
+                {
+                    upd.Parameters.AddWithValue("@f", ToDb(newFile));
+                    upd.Parameters.AddWithValue("@c", convId);
+                    await upd.ExecuteNonQueryAsync();
+                }
+
+                DeleteFile(AvatarFolder, oldFile);
+                await BroadcastToOthersAsync(members, username, "GUPD|" + convId);
+                return "OK";
+            }
+        }
+
+        // =================== DISAPPEARING MESSAGES ===================
+
+        // Off, 10 seconds, 1 minute, 1 hour, 1 day.
+        private static int[] AllowedTimers = { 0, 10, 60, 3600, 86400 };
+
+        // SETTTL|chat|seconds : 0 = off. Applies to messages sent from now on.
+        private static async Task<string> SetTimerAsync(string username, int convId, string secondsText)
+        {
+            int seconds;
+            if (!int.TryParse(secondsText, out seconds) || Array.IndexOf(AllowedTimers, seconds) == -1)
+                return "ERR|Invalid timer";
+
+            using (MySqlConnection conn = await OpenAsync())
+            {
+                List<string> members = await GetMembersAsync(conn, convId);
+                if (!IsMember(members, username))
+                    return "ERR|Chat not found";
+
+                using (MySqlCommand upd = new MySqlCommand("UPDATE conversations SET ttl_seconds=@t WHERE id=@c;", conn))
+                {
+                    upd.Parameters.AddWithValue("@t", seconds);
+                    upd.Parameters.AddWithValue("@c", convId);
+                    await upd.ExecuteNonQueryAsync();
+                }
+
+                Console.WriteLine("[" + username + "] set the timer of chat " + convId + " to " + seconds + " s");
+                await BroadcastAsync(members, "TTL|" + convId + "|" + seconds);
+                return "OK";
+            }
+        }
+
+        // Runs for as long as the server runs: every 5 seconds it removes the messages whose time is up.
+        private static async Task RunExpirySweeperAsync()
+        {
+            while (true)
+            {
+                try
+                {
+                    await DeleteExpiredMessagesAsync();
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("[SWEEP] " + ex.Message);
+                }
+                await Task.Delay(5000);
+            }
+        }
+
+        private static async Task DeleteExpiredMessagesAsync()
+        {
+            using (MySqlConnection conn = await OpenAsync())
+            {
+                // First read the expired messages (one reader at a time per connection)...
+                List<long> ids = new List<long>();
+                List<int> chats = new List<int>();
+                List<string> contents = new List<string>();
+                List<string> kinds = new List<string>();
+
+                using (MySqlCommand sel = new MySqlCommand(
+                    "SELECT id, conversation_id, content, kind FROM chat_messages " +
+                    "WHERE expires_at IS NOT NULL AND expires_at <= @now LIMIT 200;", conn))
+                {
+                    sel.Parameters.AddWithValue("@now", DateTime.UtcNow);
+                    using (MySqlDataReader r = await sel.ExecuteReaderAsync())
+                    {
+                        while (await r.ReadAsync())
+                        {
+                            ids.Add(r.GetInt64(0));
+                            chats.Add(r.GetInt32(1));
+                            contents.Add(r.GetString(2));
+                            kinds.Add(r.GetString(3));
+                        }
+                    }
+                }
+                if (ids.Count == 0)
+                    return;
+
+                // ...then delete them one by one and tell the members of each chat.
+                for (int i = 0; i < ids.Count; i++)
+                {
+                    await DeleteOneMessageAsync(conn, ids[i], kinds[i], contents[i]);
+                    List<string> members = await GetMembersAsync(conn, chats[i]);
+                    await BroadcastAsync(members, "DEL|" + chats[i] + "|" + ids[i]);
+                }
+                Console.WriteLine("[SWEEP] removed " + ids.Count + " expired message(s)");
+            }
+        }
+
+        // =================== VIEW-ONCE PHOTOS ===================
+
+        // VIEWONCE|chat|messageId : a receiver opens the photo. Each person can do it once.
+        // When every receiver has opened it, the file is deleted from the server (the chat keeps a note).
+        private static async Task<string> ViewOncePhotoAsync(string username, int convId, string idText)
+        {
+            long msgId;
+            if (!long.TryParse(idText, out msgId))
+                return "ERR|Photo not found";
+
+            using (MySqlConnection conn = await OpenAsync())
+            {
+                List<string> members = await GetMembersAsync(conn, convId);
+                if (!IsMember(members, username))
+                    return "ERR|Chat not found";
+
+                string sender = null, content = "", kind = "";
+                using (MySqlCommand sel = new MySqlCommand(
+                    "SELECT sender, content, kind FROM chat_messages WHERE id=@i AND conversation_id=@c;", conn))
+                {
+                    sel.Parameters.AddWithValue("@i", msgId);
+                    sel.Parameters.AddWithValue("@c", convId);
+                    using (MySqlDataReader r = await sel.ExecuteReaderAsync())
+                    {
+                        if (await r.ReadAsync())
+                        {
+                            sender = r.GetString(0);
+                            content = r.GetString(1);
+                            kind = r.GetString(2);
+                        }
+                    }
+                }
+                if (sender == null || kind != "once") return "ERR|Photo not found";
+                if (SameName(sender, username)) return "ERR|You sent this photo";
+                if (content.Length == 0) return "ERR|This photo was already opened";
+
+                // INSERT IGNORE adds 0 rows if this person already opened it: only the first open counts.
+                using (MySqlCommand ins = new MySqlCommand("INSERT IGNORE INTO once_views (message_id, username) VALUES (@i,@u);", conn))
+                {
+                    ins.Parameters.AddWithValue("@i", msgId);
+                    ins.Parameters.AddWithValue("@u", username);
+                    int added = await ins.ExecuteNonQueryAsync();
+                    if (added == 0)
+                        return "ERR|You already opened this photo";
+                }
+
+                string path = Path.Combine(ImageFolder, Path.GetFileName(content));
+                if (!File.Exists(path))
+                    return "ERR|This photo is no longer available";
+                string data = "ENC1:" + Convert.ToBase64String(await File.ReadAllBytesAsync(path));
+
+                // Has everybody (except the sender) opened it now? Then delete the file.
+                long views;
+                using (MySqlCommand cnt = new MySqlCommand("SELECT COUNT(*) FROM once_views WHERE message_id=@i;", conn))
+                {
+                    cnt.Parameters.AddWithValue("@i", msgId);
+                    views = Convert.ToInt64(await cnt.ExecuteScalarAsync());
+                }
+                if (views >= members.Count - 1)
+                {
+                    DeleteFile(ImageFolder, content);
+                    using (MySqlCommand clear = new MySqlCommand("UPDATE chat_messages SET content='' WHERE id=@i;", conn))
+                    {
+                        clear.Parameters.AddWithValue("@i", msgId);
+                        await clear.ExecuteNonQueryAsync();
+                    }
+                    Console.WriteLine("[" + username + "] opened the last view-once photo " + msgId + ": file deleted");
+                }
+
+                await BroadcastAsync(members, "VIEWED|" + convId + "|" + msgId + "|" + username);
+                return "ONCEDATA|" + data;
+            }
+        }
+
+        // =================== DRAWING TOGETHER (the app's Ink.cs) ===================
+        //
+        // The server doesn't understand the drawing at all. An app sends   DRAW|chat|ENC1:...   and the server
+        // passes it on to the other members of that chat as   DRAW|chat|sender|ENC1:...
+        // The lines are encrypted with the chat key, so the server can't read them. Nothing is saved.
+        private static async Task HandleDrawAsync(string username, string line)
+        {
+            string[] p = line.Split('|', 3);
+            int convId = ChatIdOf(p);
+            if (convId == -1 || p.Length < 3)
+                return;
+
+            string payload = p[2];
+            if (payload.Length > 8000 || !payload.StartsWith("ENC1:"))
+                return;
+
+            try
+            {
+                using (MySqlConnection conn = await OpenAsync())
+                {
+                    List<string> members = await GetMembersAsync(conn, convId);
+                    if (!IsMember(members, username))
+                        return;
+                    await BroadcastToOthersAsync(members, username, "DRAW|" + convId + "|" + username + "|" + payload);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[DB] Error in DRAW: " + ex.Message);
+            }
+        }
+    }
+}
