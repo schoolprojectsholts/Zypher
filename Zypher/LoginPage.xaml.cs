@@ -46,20 +46,9 @@ namespace Zypher
             SetLoading(true);
             try
             {
-                // Step 1: does this user exist?
-                string exists = await UserSession.Connection.RequestAsync("CHECK|" + username);
-                if (exists != "EXISTS")
-                {
-                    SetLoading(false);
-                    bool signUp = await DisplayAlert("Account not found",
-                        "There is no account named \"" + username + "\". Would you like to create one?",
-                        "Sign up", "Cancel");
-                    if (signUp)
-                        await Navigation.PushAsync(new RegisterPage(username));
-                    return;
-                }
-
-                // Step 2: log in.
+                // We don't ask the server first whether the username exists: an answer like that would
+                // let anyone find out who has an account. A wrong username and a wrong password get
+                // the same answer ("Wrong username or password"), and new users use "Sign up" below.
                 string reply = await UserSession.Connection.RequestAsync("LOGIN|" + username + "|" + passwordHash);
                 if (reply == "OK")
                 {

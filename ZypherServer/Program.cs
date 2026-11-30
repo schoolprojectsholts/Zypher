@@ -453,8 +453,6 @@ namespace ZypherServer
             {
                 switch (cmd)
                 {
-                    case "CHECK":
-                        return new AuthResult(await CheckUserAsync(Arg(p, 1)), null);
                     case "REGISTER":
                         return new AuthResult(await RegisterAsync(Arg(p, 1), Arg(p, 2).ToLowerInvariant(), Arg(p, 3)), null);
                     case "VERIFY":
@@ -481,23 +479,6 @@ namespace ZypherServer
             {
                 Console.WriteLine("[DB] Error in " + cmd + ": " + ex.Message);
                 return new AuthResult("ERR|Server error, please try again", null);
-            }
-        }
-
-        // CHECK|username  ->  EXISTS or NOTFOUND  (the app uses this to choose login or sign up)
-        private static async Task<string> CheckUserAsync(string username)
-        {
-            if (!UsernameRegex.IsMatch(username))
-                return "NOTFOUND";
-
-            using (MySqlConnection conn = await OpenAsync())
-            using (MySqlCommand cmd = new MySqlCommand("SELECT COUNT(*) FROM accounts WHERE username=@u AND verified=1;", conn))
-            {
-                cmd.Parameters.AddWithValue("@u", username);
-                int count = Convert.ToInt32(await cmd.ExecuteScalarAsync());
-                if (count > 0)
-                    return "EXISTS";
-                return "NOTFOUND";
             }
         }
 
@@ -601,7 +582,14 @@ namespace ZypherServer
                     using (MySqlDataReader r = await sel.ExecuteReaderAsync())
                     {
                         if (!await r.ReadAsync())
+                        {
+                            // No such user. We still do the slow password hashing (and throw the result away),
+                            // so the answer takes as long as for a real user with a wrong password -
+                            // otherwise the timing alone would tell which usernames exist.
+                            string unusedHash, unusedSalt;
+                            HashPassword(passHash, out unusedHash, out unusedSalt);
                             return wrong;
+                        }
                         id = r.GetInt32(0);
                         storedHash = r.GetString(1);
                         storedSalt = r.GetString(2);

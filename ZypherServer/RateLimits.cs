@@ -16,6 +16,9 @@ namespace ZypherServer
     //                     and 20 wrong codes from one IP address in 10 minutes -> that IP is locked
     //   REGISTER / FORGOT 1 email per minute and 5 per hour to the same address/user,
     //                     10 emails per hour from one IP address
+    //   REGISTER          20 failed sign-ups from one IP address in 10 minutes -> that IP is locked
+    //                     (a failed sign-up says "Username or email is already taken", so without
+    //                     this limit someone could test thousands of names to find who has an account)
     //
     // "Locked" means: the command is refused until the old tries are more than the time window ago.
     // The counters are kept in memory, so restarting the server clears them.
@@ -24,6 +27,7 @@ namespace ZypherServer
         private const int LoginTriesPerUser = 5;
         private const int LoginTriesPerIp = 20;
         private const int CodeTriesPerIp = 20;
+        private const int RegisterTriesPerIp = 20;
         private const int TryMinutes = 10;
 
         private const int EmailsPerAddressPerHour = 5;
@@ -122,6 +126,7 @@ namespace ZypherServer
             string loginIpKey = "login-ip:" + ip;
             string codeIpKey = "code-ip:" + ip;
             string mailIpKey = "mail-ip:" + ip;
+            string registerIpKey = "register-ip:" + ip;
 
             // REGISTER|username|email|hash -> the email is the address; FORGOT|usernameOrEmail -> what was typed.
             string mailKey = "mail-to:" + Arg(p, 1).ToLowerInvariant();
@@ -147,6 +152,11 @@ namespace ZypherServer
             }
             else if (cmd == "REGISTER" || cmd == "FORGOT")
             {
+                if (cmd == "REGISTER" && CountRecent(registerIpKey, TryMinutes) >= RegisterTriesPerIp)
+                {
+                    Console.WriteLine("[LIMIT] Sign-ups blocked from " + ip);
+                    return new AuthResult("ERR|Too many tries. Wait " + TryMinutes + " minutes and try again", null);
+                }
                 if (CountRecent(mailKey, 1) >= 1)
                     return new AuthResult("ERR|Please wait a minute before asking for another code", null);
                 if (CountRecent(mailKey, 60) >= EmailsPerAddressPerHour || CountRecent(mailIpKey, 60) >= EmailsPerIpPerHour)
@@ -184,6 +194,10 @@ namespace ZypherServer
                 {
                     AddAttempt(mailKey);
                     AddAttempt(mailIpKey);
+                }
+                else if (cmd == "REGISTER")
+                {
+                    AddAttempt(registerIpKey);
                 }
             }
 
