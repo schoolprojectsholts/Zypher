@@ -39,7 +39,7 @@ namespace ZypherServer
         // Adds the column that links an account to a Google account (safe to run every time).
         private static async Task InitGoogleAsync(MySqlConnection conn)
         {
-            await RunSqlAsync(conn, "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS google_sub VARCHAR(64) NULL UNIQUE;");
+            await AddColumnIfMissingAsync(conn, "accounts", "google_sub", "VARCHAR(64) NULL UNIQUE");
 
             if (!GoogleReady())
                 Console.WriteLine("[SERVER] Google sign-in not set up (GoogleClientId / GoogleClientSecret in secrets.txt).");

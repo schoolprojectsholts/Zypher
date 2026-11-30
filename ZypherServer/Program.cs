@@ -212,7 +212,7 @@ namespace ZypherServer
                     }
 
                     // Each message has a kind: text, image, gif, once or poll.
-                    await RunSqlAsync(conn, "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS kind VARCHAR(8) NOT NULL DEFAULT 'text';");
+                    await AddColumnIfMissingAsync(conn, "chat_messages", "kind", "VARCHAR(8) NOT NULL DEFAULT 'text'");
 
                     // The tables of the other files.
                     await InitExtrasAsync(conn);
@@ -254,6 +254,27 @@ namespace ZypherServer
             {
                 await cmd.ExecuteNonQueryAsync();
             }
+        }
+
+        // Adds a column to a table that was created by an older version of the server.
+        // ("ADD COLUMN IF NOT EXISTS" works only in MariaDB, not in MySQL, so we first ask the database
+        // itself - in information_schema - whether the column is already there. This works in both.)
+        private static async Task AddColumnIfMissingAsync(MySqlConnection conn, string table, string column, string definition)
+        {
+            using (MySqlCommand check = new MySqlCommand(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS " +
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = @t AND COLUMN_NAME = @c;", conn))
+            {
+                check.Parameters.AddWithValue("@t", table);
+                check.Parameters.AddWithValue("@c", column);
+                int found = Convert.ToInt32(await check.ExecuteScalarAsync());
+                if (found > 0)
+                    return;   // already there
+            }
+
+            // The names come only from our own code (never from an app), so building the SQL is safe here.
+            await RunSqlAsync(conn, "ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition + ";");
+            Console.WriteLine("[DB] Added the column " + table + "." + column);
         }
 
         // A value read from the database as text, or null if it is empty (NULL).
