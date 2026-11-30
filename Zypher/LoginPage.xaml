@@ -170,6 +170,20 @@
                        HorizontalOptions="Center"
                        Margin="0,32,0,0" />
 
+                <!-- Which server the app connects to (can be changed, see LoginPage.xaml.cs) -->
+                <HorizontalStackLayout HorizontalOptions="Center" Spacing="6" Margin="0,14,0,0">
+                    <Label x:Name="ServerLabel"
+                           TextColor="{DynamicResource Faint}"
+                           FontSize="11" />
+                    <Label Text="Change"
+                           TextColor="{DynamicResource Accent}"
+                           FontSize="11">
+                        <Label.GestureRecognizers>
+                            <TapGestureRecognizer Tapped="OnChangeServerTapped" />
+                        </Label.GestureRecognizers>
+                    </Label>
+                </HorizontalStackLayout>
+
                 <!-- Theme switcher: one dot per theme (built in LoginPage.xaml.cs) -->
                 <HorizontalStackLayout x:Name="ThemeDots" HorizontalOptions="Center" Spacing="10" Margin="0,22,0,0" />
                 <Label x:Name="ThemeNameLabel"

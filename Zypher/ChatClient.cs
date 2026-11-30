@@ -22,10 +22,30 @@ namespace Zypher
     //     and are handed to the chat screens.
     public class ChatClient
     {
-        // "127.0.0.1" works when the server runs on the SAME computer as the app.
-        // Android emulator: "10.0.2.2". A real phone: the server computer's IP address.
-        public string ServerIp { get; set; } = "127.0.0.1";
+        // The server's address. It can be changed on the login page ("Server: ... Change"),
+        // and is saved on this device (Preferences), so it is typed only once.
+        //   "127.0.0.1" = the server runs on the SAME computer as the app (the default).
+        //   Android emulator: "10.0.2.2". A real phone: the server computer's IP address (ipconfig).
+        private const string ServerIpKey = "zypher_server_ip";
+        public string ServerIp { get; private set; } = Preferences.Get(ServerIpKey, "127.0.0.1");
         public int ServerPort { get; set; } = 5000;
+
+        // True if the text can be a server address: an IP address (like 192.168.1.20) or a computer name.
+        public static bool IsValidServerAddress(string address)
+        {
+            if (string.IsNullOrWhiteSpace(address) || address.Length > 100)
+                return false;
+            return Uri.CheckHostName(address) != UriHostNameType.Unknown;
+        }
+
+        // Changes the server address and saves it. The open connection (to the old address) is closed,
+        // so the next request connects to the new one.
+        public void SetServerIp(string address)
+        {
+            Disconnect();
+            ServerIp = address;
+            Preferences.Set(ServerIpKey, address);
+        }
 
         private Socket socket;
         private SslStream tls;   // the encrypted stream on top of the socket

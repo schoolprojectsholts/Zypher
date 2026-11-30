@@ -26,6 +26,37 @@ namespace Zypher
             PasswordEntry.Text = "";
             BuildThemeDots();   // the theme may have been changed on the profile page
             HideError();
+            ShowServerAddress();
+        }
+
+        // =================== THE SERVER ADDRESS ===================
+
+        private void ShowServerAddress()
+        {
+            ServerLabel.Text = "Server: " + UserSession.Connection.ServerIp;
+        }
+
+        // "Change": asks for the IP address of the computer that runs ZypherServer.
+        private async void OnChangeServerTapped(object sender, EventArgs e)
+        {
+            string typed = await DisplayPromptAsync("Server address",
+                "The IP address of the computer running ZypherServer.\n" +
+                "Same computer: 127.0.0.1   Android emulator: 10.0.2.2",
+                "Save", "Cancel", "192.168.1.20", 100, Microsoft.Maui.Keyboard.Url, UserSession.Connection.ServerIp);
+
+            if (typed == null)
+                return;   // Cancel
+            typed = typed.Trim();
+
+            if (!ChatClient.IsValidServerAddress(typed))
+            {
+                ShowError("That is not a valid server address.");
+                return;
+            }
+
+            UserSession.Connection.SetServerIp(typed);
+            ShowServerAddress();
+            HideError();
         }
 
         private async void OnLoginClicked(object sender, EventArgs e)
