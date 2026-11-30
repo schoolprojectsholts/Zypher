@@ -275,7 +275,21 @@ namespace Zypher
 
                 // Only report it if this is still the current connection
                 // (Disconnect() clears 'socket' first, so a planned disconnect stays quiet).
-                if (mySocket == socket && Disconnected != null)
+                bool current = mySocket == socket;
+                if (current)
+                {
+                    // The server closed it (for example an idle connection before login):
+                    // forget it, so the next request opens a new connection by itself.
+                    socket = null;
+                    try
+                    {
+                        mySocket.Close();
+                    }
+                    catch
+                    {
+                    }
+                }
+                if (current && Disconnected != null)
                     Disconnected();
             }
         }

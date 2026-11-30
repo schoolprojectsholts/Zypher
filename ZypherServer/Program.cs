@@ -1275,6 +1275,14 @@ namespace ZypherServer
             string username = null;   // stays null until the login succeeds
             string ip = IpOf(client); // used to limit tries per computer/phone (RateLimits.cs)
 
+            // Too many connections already (in total, or from this IP)? Refuse this one (Net.cs).
+            if (!TryAddConnection(ip))
+            {
+                Console.WriteLine("[LIMIT] Too many connections, refused " + ip);
+                CloseSocket(client);
+                return;
+            }
+
             try
             {
                 // First the TLS handshake: from here on everything on this connection is encrypted.
@@ -1284,7 +1292,7 @@ namespace ZypherServer
 
                 while (true)
                 {
-                    string line = await ReadMessageAsync(client);
+                    string line = await ReadMessageAsync(client, username != null);
                     if (line == null)
                         break;   // the app disconnected
 
@@ -1357,6 +1365,7 @@ namespace ZypherServer
                     Console.WriteLine("[SERVER] " + username + " disconnected. (" + OnlineCount() + " online)");
                 }
                 CloseSocket(client);
+                RemoveConnection(ip);
             }
         }
     }

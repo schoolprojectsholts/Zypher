@@ -7,6 +7,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace ZypherServer
@@ -20,9 +21,29 @@ namespace ZypherServer
     //     [4 bytes: the length N][N bytes: the text in UTF-8]
     // TCP is one long stream of bytes with no borders between messages, so the length in front
     // tells the receiver where one message ends and the next one starts.
+    //
+    // Protection against DoS (someone trying to make the server stop working for everybody):
+    //   - the TLS handshake must finish within HandshakeSeconds
+    //   - before logging in, a message may be at most 16KB, and the app must send something
+    //     at least every LoginWaitSeconds (an app that just connects and waits is closed)
+    //   - once a message has started, all of it must arrive within a time limit
+    //     (stops "slow" attacks that send one byte at a time to keep the server busy)
+    //   - at most MaxConnections apps at once, and at most MaxConnectionsPerIp from one IP address
     internal partial class Program
     {
-        private const int MaxMessageBytes = 8000000;   // refuse crazy sizes (a photo is well below this)
+        private const int MaxMessageBytes = 8000000;       // after login (a photo is well below this)
+        private const int MaxBytesBeforeLogin = 16 * 1024; // LOGIN, REGISTER... are tiny
+        private const int HandshakeSeconds = 10;
+        private const int LoginWaitSeconds = 300;          // 5 minutes
+        private const int MessageSecondsBeforeLogin = 15;
+        private const int MessageSecondsAfterLogin = 120;  // a big photo on a slow phone network
+        private const int MaxConnections = 500;
+        private const int MaxConnectionsPerIp = 20;
+
+        // How many connections are open right now, in total and from every IP address.
+        // Every use is inside lock (ConnectionsPerIp).
+        private static Dictionary<string, int> ConnectionsPerIp = new Dictionary<string, int>();
+        private static int TotalConnections = 0;
 
         // The server's certificate: proves to the apps that they are talking to THIS server.
         private static X509Certificate2 Certificate;
@@ -74,15 +95,60 @@ namespace ZypherServer
             return listener;
         }
 
+        // Counts a new connection. Returns false (and counts nothing) if there are already too many.
+        private static bool TryAddConnection(string ip)
+        {
+            lock (ConnectionsPerIp)
+            {
+                int fromThisIp = 0;
+                if (ConnectionsPerIp.ContainsKey(ip))
+                    fromThisIp = ConnectionsPerIp[ip];
+
+                if (TotalConnections >= MaxConnections || fromThisIp >= MaxConnectionsPerIp)
+                    return false;
+
+                ConnectionsPerIp[ip] = fromThisIp + 1;
+                TotalConnections++;
+                return true;
+            }
+        }
+
+        // Called when a counted connection closes.
+        private static void RemoveConnection(string ip)
+        {
+            lock (ConnectionsPerIp)
+            {
+                if (!ConnectionsPerIp.ContainsKey(ip))
+                    return;
+
+                int left = ConnectionsPerIp[ip] - 1;
+                if (left <= 0)
+                    ConnectionsPerIp.Remove(ip);
+                else
+                    ConnectionsPerIp[ip] = left;
+                TotalConnections--;
+            }
+        }
+
         // The TLS "handshake" with a new app: the server shows its certificate and both sides agree on keys.
         // Returns false if it failed (for example an old app without TLS, or a wrong certificate).
         private static async Task<bool> StartTlsAsync(Socket socket)
         {
             // false = closing the stream does not close the socket (CloseSocket closes it).
             SslStream tls = new SslStream(new NetworkStream(socket, false), false);
+
+            SslServerAuthenticationOptions options = new SslServerAuthenticationOptions();
+            options.ServerCertificate = Certificate;
+            options.ClientCertificateRequired = false;
+            options.CertificateRevocationCheckMode = X509RevocationMode.NoCheck;
+
             try
             {
-                await tls.AuthenticateAsServerAsync(Certificate, false, false);
+                // An app that starts the handshake and then stays silent is dropped after HandshakeSeconds.
+                using (CancellationTokenSource timer = new CancellationTokenSource(TimeSpan.FromSeconds(HandshakeSeconds)))
+                {
+                    await tls.AuthenticateAsServerAsync(options, timer.Token);
+                }
             }
             catch (Exception ex)
             {
@@ -111,40 +177,78 @@ namespace ZypherServer
 
         // =================== READING AND SENDING ===================
 
-        // Reads one whole message. Returns null when the other side closed the connection.
-        private static async Task<string> ReadMessageAsync(Socket socket)
+        // Reads one whole message. Returns null when the connection should end:
+        // the other side closed it, the message is too big, or it took too long.
+        // loggedIn decides which limits are used (before login they are much stricter).
+        private static async Task<string> ReadMessageAsync(Socket socket, bool loggedIn)
         {
             SslStream stream = StreamOf(socket);
             if (stream == null)
                 return null;
 
-            // 1. The length (4 bytes).
-            byte[] lengthBuffer = new byte[4];
-            bool ok = await ReceiveExactAsync(stream, lengthBuffer, 4);
-            if (!ok)
-                return null;
+            int maxBytes = MaxMessageBytes;
+            int messageSeconds = MessageSecondsAfterLogin;
+            if (!loggedIn)
+            {
+                maxBytes = MaxBytesBeforeLogin;
+                messageSeconds = MessageSecondsBeforeLogin;
+            }
 
-            int messageLength = BitConverter.ToInt32(lengthBuffer, 0);
-            if (messageLength < 0 || messageLength > MaxMessageBytes)
-                return null;
+            try
+            {
+                // 1. The length (4 bytes).
+                //    After login an app may stay quiet for as long as it wants (waiting for messages).
+                //    Before login it must send something within LoginWaitSeconds.
+                byte[] lengthBuffer = new byte[4];
+                bool ok;
+                if (loggedIn)
+                {
+                    ok = await ReceiveExactAsync(stream, lengthBuffer, 4, CancellationToken.None);
+                }
+                else
+                {
+                    using (CancellationTokenSource timer = new CancellationTokenSource(TimeSpan.FromSeconds(LoginWaitSeconds)))
+                    {
+                        ok = await ReceiveExactAsync(stream, lengthBuffer, 4, timer.Token);
+                    }
+                }
+                if (!ok)
+                    return null;
 
-            // 2. The text itself.
-            byte[] messageBuffer = new byte[messageLength];
-            ok = await ReceiveExactAsync(stream, messageBuffer, messageLength);
-            if (!ok)
-                return null;
+                int messageLength = BitConverter.ToInt32(lengthBuffer, 0);
+                if (messageLength < 0 || messageLength > maxBytes)
+                {
+                    Console.WriteLine("[LIMIT] Message too big (" + messageLength + " bytes), closing the connection");
+                    return null;
+                }
 
-            return Encoding.UTF8.GetString(messageBuffer);
+                // 2. The text itself - all of it must arrive within messageSeconds.
+                byte[] messageBuffer = new byte[messageLength];
+                using (CancellationTokenSource timer = new CancellationTokenSource(TimeSpan.FromSeconds(messageSeconds)))
+                {
+                    ok = await ReceiveExactAsync(stream, messageBuffer, messageLength, timer.Token);
+                }
+                if (!ok)
+                    return null;
+
+                return Encoding.UTF8.GetString(messageBuffer);
+            }
+            catch (OperationCanceledException)
+            {
+                Console.WriteLine("[LIMIT] Connection was too slow or silent, closing it");
+                return null;
+            }
         }
 
         // ReadAsync may give back fewer bytes than we asked for, so we keep reading until we have all of them.
         // ReadAsync returning 0 means the other side closed the connection.
-        private static async Task<bool> ReceiveExactAsync(Stream stream, byte[] buffer, int count)
+        // If the timer runs out first, ReadAsync throws OperationCanceledException.
+        private static async Task<bool> ReceiveExactAsync(Stream stream, byte[] buffer, int count, CancellationToken timer)
         {
             int total = 0;
             while (total < count)
             {
-                int received = await stream.ReadAsync(buffer, total, count - total);
+                int received = await stream.ReadAsync(buffer, total, count - total, timer);
                 if (received == 0)
                     return false;
                 total = total + received;
