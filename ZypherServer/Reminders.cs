@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Net.Sockets;
 using System.Threading.Tasks;
 using MySqlConnector;
 
@@ -15,8 +16,14 @@ namespace ZypherServer
     // The waiting reminders are kept in a priority queue sorted by time (a min-heap):
     // the reminder that is due first is always at the top. Looking at the top is O(1),
     // adding or removing one is O(log n). Once a second, a loop checks if the top one is due.
+    //
+    // A reminder is marked "delivered" only after it was really sent. If sending fails, it stays
+    // in the table and is sent when the person logs in again. If something else goes wrong
+    // (for example the database is busy), it goes back into the queue and is tried again later.
     internal partial class Program
     {
+        private const int ReminderRetrySeconds = 30;
+
         // Each item is a reminder id, and its priority is the time it is due (UTC).
         private static PriorityQueue<long, DateTime> ReminderQueue = new PriorityQueue<long, DateTime>();
 
@@ -151,7 +158,9 @@ namespace ZypherServer
                     }
                     catch (Exception ex)
                     {
-                        Console.WriteLine("[REMIND] " + ex.Message);
+                        // Don't lose it: put it back and try again in a little while.
+                        Console.WriteLine("[REMIND] " + ex.Message + " - trying reminder " + id + " again in " + ReminderRetrySeconds + " seconds");
+                        AddToQueue(id, DateTime.UtcNow.AddSeconds(ReminderRetrySeconds));
                     }
                     id = TakeDueReminder();   // maybe more are due right now
                 }
@@ -182,11 +191,11 @@ namespace ZypherServer
                     }
                 }
 
-                if (GetClient(target) == null)
-                    return;   // offline: sent when they log in (DeliverMissedRemindersAsync)
-
-                await NotifyAsync(target, "RMD|" + convId + "|" + id + "|" + createdBy + "|" + payload);
-                await MarkReminderDeliveredAsync(conn, id);
+                // Offline, or the sending failed: it stays "not delivered" in the table,
+                // and is sent when they log in (DeliverMissedRemindersAsync).
+                bool sent = await TrySendToUserAsync(target, "RMD|" + convId + "|" + id + "|" + createdBy + "|" + payload);
+                if (sent)
+                    await MarkReminderDeliveredAsync(conn, id);
             }
         }
 
@@ -219,7 +228,9 @@ namespace ZypherServer
 
                     for (int i = 0; i < ids.Count; i++)
                     {
-                        await NotifyAsync(username, lines[i]);
+                        bool sent = await TrySendToUserAsync(username, lines[i]);
+                        if (!sent)
+                            break;   // the connection has a problem: the rest wait for the next login
                         await MarkReminderDeliveredAsync(conn, ids[i]);
                     }
                 }
@@ -227,6 +238,25 @@ namespace ZypherServer
             catch (Exception ex)
             {
                 Console.WriteLine("[REMIND] " + ex.Message);
+            }
+        }
+
+        // Like NotifyAsync, but tells us if the message was really sent:
+        // false if the person is offline or sending to their app failed.
+        private static async Task<bool> TrySendToUserAsync(string username, string message)
+        {
+            Socket socket = GetClient(username);
+            if (socket == null)
+                return false;
+            try
+            {
+                await SendMessageAsync(socket, message);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[REMIND] Could not send to " + username + ": " + ex.Message);
+                return false;
             }
         }
 
