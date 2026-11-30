@@ -9,13 +9,20 @@ namespace ZypherServer
     // Coming back after the server restarts, without typing the password again.
     //
     //   SESSION                   (logged in)     -> SESSION|token     a random token, given once
-    //   RESUME|username|token     (not logged in) -> OK                the connection is logged in again
+    //   RESUME|username|token     (not logged in) -> OK|newToken       logged in again + a NEW token
+    //   LOGOUT|token              (any time)      -> OK                the token is deleted
     //
     // The app keeps the token only in memory. The server stores only its SHA-256 hash, so a copy of the
-    // database is not enough to log in as anyone. A token is valid for 30 days.
+    // database is not enough to log in as anyone.
+    //
+    // Safety rules:
+    //   - A token works only ONCE. RESUME deletes it and gives a new one, so a token that was
+    //     stolen and already used (a "replay") is worth nothing.
+    //   - Logging out deletes the token on the server too, not only in the app.
+    //   - A token is valid for SessionDays days at most.
     internal partial class Program
     {
-        private const int SessionDays = 30;
+        private const int SessionDays = 7;
 
         private static async Task InitSessionsAsync(MySqlConnection conn)
         {
@@ -32,34 +39,51 @@ namespace ZypherServer
             return Sha256Hex(token).ToLowerInvariant();
         }
 
-        // SESSION -> SESSION|token
-        private static async Task<string> NewSessionAsync(string username)
+        // Makes a new random token for this user, saves its hash and returns the token itself.
+        private static async Task<string> SaveNewTokenAsync(MySqlConnection conn, string username)
         {
             // 32 random bytes written as 64 hex characters.
             string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
 
-            using (MySqlConnection conn = await OpenAsync())
+            // Clean up tokens that are too old anyway.
+            using (MySqlCommand old = new MySqlCommand("DELETE FROM sessions WHERE created_at < @old;", conn))
             {
-                // Clean up tokens that are too old anyway.
-                using (MySqlCommand old = new MySqlCommand("DELETE FROM sessions WHERE created_at < @old;", conn))
-                {
-                    old.Parameters.AddWithValue("@old", DateTime.UtcNow.AddDays(-SessionDays));
-                    await old.ExecuteNonQueryAsync();
-                }
-
-                using (MySqlCommand ins = new MySqlCommand(
-                    "INSERT INTO sessions (token_hash, username, created_at) VALUES (@h,@u,@t);", conn))
-                {
-                    ins.Parameters.AddWithValue("@h", TokenHash(token));
-                    ins.Parameters.AddWithValue("@u", username);
-                    ins.Parameters.AddWithValue("@t", DateTime.UtcNow);
-                    await ins.ExecuteNonQueryAsync();
-                }
+                old.Parameters.AddWithValue("@old", DateTime.UtcNow.AddDays(-SessionDays));
+                await old.ExecuteNonQueryAsync();
             }
-            return "SESSION|" + token;
+
+            using (MySqlCommand ins = new MySqlCommand(
+                "INSERT INTO sessions (token_hash, username, created_at) VALUES (@h,@u,@t);", conn))
+            {
+                ins.Parameters.AddWithValue("@h", TokenHash(token));
+                ins.Parameters.AddWithValue("@u", username);
+                ins.Parameters.AddWithValue("@t", DateTime.UtcNow);
+                await ins.ExecuteNonQueryAsync();
+            }
+            return token;
         }
 
-        // RESUME|username|token -> OK
+        // Deletes one token. Returns how many rows were deleted (0 = the token did not exist).
+        private static async Task<int> DeleteTokenAsync(MySqlConnection conn, string token)
+        {
+            using (MySqlCommand del = new MySqlCommand("DELETE FROM sessions WHERE token_hash=@h;", conn))
+            {
+                del.Parameters.AddWithValue("@h", TokenHash(token));
+                return await del.ExecuteNonQueryAsync();
+            }
+        }
+
+        // SESSION -> SESSION|token
+        private static async Task<string> NewSessionAsync(string username)
+        {
+            using (MySqlConnection conn = await OpenAsync())
+            {
+                string token = await SaveNewTokenAsync(conn, username);
+                return "SESSION|" + token;
+            }
+        }
+
+        // RESUME|username|token -> OK|newToken
         private static async Task<AuthResult> ResumeAsync(string username, string token)
         {
             AuthResult again = new AuthResult("ERR|Please log in again", null);
@@ -80,14 +104,37 @@ namespace ZypherServer
                 if (owner == null || !SameName(owner, username))
                     return again;
 
+                // Single use: delete the old token. If it was already deleted a moment ago
+                // (two RESUMEs with the same token at the same time), only the first one wins.
+                int deleted = await DeleteTokenAsync(conn, token);
+                if (deleted == 0)
+                    return again;
+
+                string newToken = await SaveNewTokenAsync(conn, owner);
+
                 using (MySqlCommand upd = new MySqlCommand("UPDATE accounts SET last_login=@t WHERE username=@u;", conn))
                 {
                     upd.Parameters.AddWithValue("@t", DateTime.UtcNow);
                     upd.Parameters.AddWithValue("@u", owner);
                     await upd.ExecuteNonQueryAsync();
                 }
-                return new AuthResult("OK", owner);
+                return new AuthResult("OK|" + newToken, owner);
             }
+        }
+
+        // LOGOUT|token -> OK
+        // Allowed even before logging in: whoever has the token may throw it away
+        // (after the server restarts, the app's new connection is not logged in yet).
+        private static async Task<string> LogoutAsync(string token)
+        {
+            if (token.Length != 64)
+                return "OK";
+
+            using (MySqlConnection conn = await OpenAsync())
+            {
+                await DeleteTokenAsync(conn, token);
+            }
+            return "OK";
         }
     }
 }

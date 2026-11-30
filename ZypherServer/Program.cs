@@ -449,6 +449,8 @@ namespace ZypherServer
                         return await GoogleLoginAsync(Arg(p, 1), Arg(p, 2), Arg(p, 3));
                     case "RESUME":
                         return await ResumeAsync(Arg(p, 1), Arg(p, 2));
+                    case "LOGOUT":
+                        return new AuthResult(await LogoutAsync(Arg(p, 1)), null);
                     default:
                         return new AuthResult("ERR|Please log in first", null);
                 }
@@ -701,6 +703,7 @@ namespace ZypherServer
                     case "SETPROFILE": return await SetProfileAsync(username, Arg(p, 1), Rest(p, 2));
                     case "SETAVATAR": return await SetAvatarAsync(username, Arg(p, 1));
                     case "SESSION": return await NewSessionAsync(username);
+                    case "LOGOUT": return await LogoutAsync(Arg(p, 1));
                     case "REMIND": return await AddReminderAsync(username, line);
                     case "POLL": return await CreatePollAsync(username, line);
                     case "VOTE": return await VoteAsync(username, line);

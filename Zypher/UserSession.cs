@@ -12,6 +12,7 @@ namespace Zypher
 
         // Lets the app log in again by itself after the server restarts (see Sessions.cs on the server).
         // Kept only in memory: closing the app or logging out forgets it.
+        // It works only once: every RESUME gives back a new token, which replaces this one.
         public static string SessionToken { get; set; }
 
         // The one connection to the server, used by every page.
@@ -36,6 +37,25 @@ namespace Zypher
                 System.Diagnostics.Debug.WriteLine(ex);
             }
             LocalNet.Start();   // listen for other Zypher apps on this Wi-Fi, in case the server goes down
+        }
+
+        // Logging out: first tell the server to delete the session token (so nobody can use it again),
+        // then forget everything here. If the server can't be reached, we still log out in the app.
+        public static async Task LogoutAsync()
+        {
+            string token = SessionToken;
+            if (token != null)
+            {
+                try
+                {
+                    await Connection.RequestAsync("LOGOUT|" + token);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine(ex);
+                }
+            }
+            Clear();
         }
 
         public static void Clear()

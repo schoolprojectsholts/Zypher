@@ -368,7 +368,7 @@ namespace Zypher
             LocalNet.BackOnline -= OnBackOnline;
             LocalNet.MustLogInAgain -= OnMustLogInAgain;
             UserSession.Connection.DetachChatHandler();
-            UserSession.Clear();                  // forgets the user and closes the connection
+            await UserSession.LogoutAsync();      // deletes the token on the server, forgets the user, closes the connection
             await Navigation.PopToRootAsync();    // back to the login page
         }
 

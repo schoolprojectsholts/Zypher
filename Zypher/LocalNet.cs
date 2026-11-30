@@ -215,7 +215,8 @@ namespace Zypher
                     continue;   // still down
                 }
 
-                if (reply != "OK")
+                // The answer is OK|newToken. The old token is now deleted on the server, so keep the new one.
+                if (!reply.StartsWith("OK|"))
                 {
                     Offline = false;
                     RaiseStateChanged();
@@ -223,6 +224,7 @@ namespace Zypher
                         MustLogInAgain();
                     return;
                 }
+                UserSession.SessionToken = reply.Substring(3);
 
                 // Back! Upload what was sent while offline (the server gives the messages their numbers).
                 List<OutboxMessage> pending;
