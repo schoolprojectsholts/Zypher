@@ -1,0 +1,193 @@
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading.Tasks;
+
+namespace ZypherServer
+{
+    // Limits on how often the account commands may be used.
+    // They stop "brute force" (guessing a password or a code again and again)
+    // and stop someone from flooding a person's inbox with code emails.
+    //
+    //   LOGIN             5 wrong passwords for one username in 10 minutes -> that username is locked
+    //                     20 wrong logins from one IP address in 10 minutes -> that IP is locked
+    //   VERIFY / RESET    every code allows only 5 wrong guesses (CheckCodeAsync),
+    //                     and 20 wrong codes from one IP address in 10 minutes -> that IP is locked
+    //   REGISTER / FORGOT 1 email per minute and 5 per hour to the same address/user,
+    //                     10 emails per hour from one IP address
+    //
+    // "Locked" means: the command is refused until the old tries are more than the time window ago.
+    // The counters are kept in memory, so restarting the server clears them.
+    internal partial class Program
+    {
+        private const int LoginTriesPerUser = 5;
+        private const int LoginTriesPerIp = 20;
+        private const int CodeTriesPerIp = 20;
+        private const int TryMinutes = 10;
+
+        private const int EmailsPerAddressPerHour = 5;
+        private const int EmailsPerIpPerHour = 10;
+
+        // For every key (for example "login-user:adam" or "mail-ip:10.0.0.5"): the times of the tries.
+        // Many apps are handled at the same time, so every use of it is inside lock (Attempts).
+        private static Dictionary<string, List<DateTime>> Attempts = new Dictionary<string, List<DateTime>>();
+
+        // The IP address of an app (used to count tries per computer/phone).
+        private static string IpOf(Socket socket)
+        {
+            try
+            {
+                IPEndPoint remote = socket.RemoteEndPoint as IPEndPoint;
+                if (remote != null)
+                    return remote.Address.ToString();
+            }
+            catch
+            {
+            }
+            return "unknown";
+        }
+
+        // How many tries this key had in the last few minutes. Older tries are thrown away.
+        private static int CountRecent(string key, int minutes)
+        {
+            DateTime since = DateTime.UtcNow.AddMinutes(-minutes);
+            lock (Attempts)
+            {
+                if (!Attempts.ContainsKey(key))
+                    return 0;
+
+                List<DateTime> times = Attempts[key];
+                int count = 0;
+                foreach (DateTime t in times)
+                {
+                    if (t >= since)
+                        count++;
+                }
+                return count;
+            }
+        }
+
+        // Remembers one more try for this key.
+        private static void AddAttempt(string key)
+        {
+            lock (Attempts)
+            {
+                if (!Attempts.ContainsKey(key))
+                    Attempts[key] = new List<DateTime>();
+
+                List<DateTime> times = Attempts[key];
+                times.Add(DateTime.UtcNow);
+
+                // Keep only the last hour of this key (the longest window we use).
+                DateTime hourAgo = DateTime.UtcNow.AddHours(-1);
+                while (times.Count > 0 && times[0] < hourAgo)
+                    times.RemoveAt(0);
+
+                // Every so often, forget keys that had no tries in the last hour, so memory doesn't keep growing.
+                if (Attempts.Count > 10000)
+                    RemoveOldKeys(hourAgo);
+            }
+        }
+
+        // Called inside lock (Attempts).
+        private static void RemoveOldKeys(DateTime hourAgo)
+        {
+            List<string> old = new List<string>();
+            foreach (KeyValuePair<string, List<DateTime>> pair in Attempts)
+            {
+                List<DateTime> times = pair.Value;
+                if (times.Count == 0 || times[times.Count - 1] < hourAgo)
+                    old.Add(pair.Key);
+            }
+            foreach (string key in old)
+                Attempts.Remove(key);
+        }
+
+        // Forgets the tries of a key (after a successful login).
+        private static void ClearAttempts(string key)
+        {
+            lock (Attempts)
+            {
+                Attempts.Remove(key);
+            }
+        }
+
+        // Every account command goes through here: first check the limits, then run the command
+        // (RunAuthCommandAsync in Program.cs), then count the try.
+        private static async Task<AuthResult> HandleAuthAsync(string[] p, string ip)
+        {
+            string cmd = p[0].ToUpperInvariant();
+            string userKey = "login-user:" + Arg(p, 1).ToLowerInvariant();
+            string loginIpKey = "login-ip:" + ip;
+            string codeIpKey = "code-ip:" + ip;
+            string mailIpKey = "mail-ip:" + ip;
+
+            // REGISTER|username|email|hash -> the email is the address; FORGOT|usernameOrEmail -> what was typed.
+            string mailKey = "mail-to:" + Arg(p, 1).ToLowerInvariant();
+            if (cmd == "REGISTER")
+                mailKey = "mail-to:" + Arg(p, 2).ToLowerInvariant();
+
+            // 1. Is it allowed right now?
+            if (cmd == "LOGIN")
+            {
+                if (CountRecent(userKey, TryMinutes) >= LoginTriesPerUser || CountRecent(loginIpKey, TryMinutes) >= LoginTriesPerIp)
+                {
+                    Console.WriteLine("[LIMIT] Login blocked for " + Arg(p, 1) + " from " + ip);
+                    return new AuthResult("ERR|Too many wrong tries. Wait " + TryMinutes + " minutes and try again", null);
+                }
+            }
+            else if (cmd == "VERIFY" || cmd == "RESET")
+            {
+                if (CountRecent(codeIpKey, TryMinutes) >= CodeTriesPerIp)
+                {
+                    Console.WriteLine("[LIMIT] Code checks blocked from " + ip);
+                    return new AuthResult("ERR|Too many wrong codes. Wait " + TryMinutes + " minutes and try again", null);
+                }
+            }
+            else if (cmd == "REGISTER" || cmd == "FORGOT")
+            {
+                if (CountRecent(mailKey, 1) >= 1)
+                    return new AuthResult("ERR|Please wait a minute before asking for another code", null);
+                if (CountRecent(mailKey, 60) >= EmailsPerAddressPerHour || CountRecent(mailIpKey, 60) >= EmailsPerIpPerHour)
+                {
+                    Console.WriteLine("[LIMIT] Emails blocked for " + mailKey + " from " + ip);
+                    return new AuthResult("ERR|Too many codes were sent. Try again in an hour", null);
+                }
+            }
+
+            // 2. Run the command.
+            AuthResult result = await RunAuthCommandAsync(p);
+            bool failed = result.Reply.StartsWith("ERR|");
+
+            // 3. Count it.
+            if (cmd == "LOGIN")
+            {
+                if (failed)
+                {
+                    AddAttempt(userKey);
+                    AddAttempt(loginIpKey);
+                }
+                else
+                {
+                    ClearAttempts(userKey);   // the right password: start counting from zero again
+                }
+            }
+            else if (cmd == "VERIFY" || cmd == "RESET")
+            {
+                if (failed)
+                    AddAttempt(codeIpKey);
+            }
+            else if (cmd == "REGISTER" || cmd == "FORGOT")
+            {
+                if (result.Reply == "CODE_SENT")
+                {
+                    AddAttempt(mailKey);
+                    AddAttempt(mailIpKey);
+                }
+            }
+
+            return result;
+        }
+    }
+}

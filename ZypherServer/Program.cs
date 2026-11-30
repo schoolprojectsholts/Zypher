@@ -424,7 +424,8 @@ namespace ZypherServer
         // =================== ACCOUNTS ===================
         // These are the only commands allowed before logging in.
 
-        private static async Task<AuthResult> HandleAuthAsync(string[] p)
+        // (Before this runs, HandleAuthAsync in RateLimits.cs checks that the app isn't trying too often.)
+        private static async Task<AuthResult> RunAuthCommandAsync(string[] p)
         {
             string cmd = p[0].ToUpperInvariant();
             try
@@ -1272,6 +1273,7 @@ namespace ZypherServer
         private static async Task HandleClientAsync(Socket client)
         {
             string username = null;   // stays null until the login succeeds
+            string ip = IpOf(client); // used to limit tries per computer/phone (RateLimits.cs)
 
             try
             {
@@ -1289,7 +1291,7 @@ namespace ZypherServer
                     if (username == null)
                     {
                         // Not logged in yet: only account commands are allowed.
-                        AuthResult result = await HandleAuthAsync(line.Split('|'));
+                        AuthResult result = await HandleAuthAsync(line.Split('|'), ip);
                         await SendMessageAsync(client, result.Reply);
 
                         if (result.LoggedInUser != null)
