@@ -75,7 +75,15 @@ namespace Zypher
                 Task timer = Task.Delay(15000);
                 Task first = await Task.WhenAny(reply.Task, timer);
                 if (first == timer)
+                {
+                    // The answer may still come later - and then it would be taken as the answer
+                    // to the NEXT request, and every answer after it would be one step behind.
+                    // So we close this connection: a late answer can never arrive on it.
+                    // (The next request opens a new connection. After login, LocalNet notices the
+                    // lost connection and logs in again by itself with the session token.)
+                    DropConnection();
                     throw new TimeoutException("The server did not respond.");
+                }
 
                 string answer = reply.Task.Result;
                 if (answer == null)
@@ -235,6 +243,30 @@ namespace Zypher
             {
                 stream.Write(packet, 0, packet.Length);   // SslStream encrypts the bytes before they go out
                 stream.Flush();
+            }
+        }
+
+        // Closes the socket but leaves it in 'socket', so ListenForMessagesAsync sees that the connection
+        // was lost (and raises Disconnected), just like when the server goes down.
+        private void DropConnection()
+        {
+            Socket current = socket;
+            if (current == null)
+                return;
+
+            try
+            {
+                current.Shutdown(SocketShutdown.Both);
+            }
+            catch
+            {
+            }
+            try
+            {
+                current.Close();
+            }
+            catch
+            {
             }
         }
 
