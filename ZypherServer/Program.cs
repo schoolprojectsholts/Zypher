@@ -48,6 +48,7 @@ namespace ZypherServer
 
         // The real passwords and keys are in secrets.txt (it is not uploaded to GitHub).
         private static Dictionary<string, string> SecretValues = LoadSecrets();
+        private static string SecretsFolder;   // the folder where secrets.txt was found (null = not found)
 
         private static string SmtpUser = Secret("SmtpUser");          // "yourname@gmail.com"
         private static string SmtpPass = Secret("SmtpPass");          // the Gmail app password
@@ -99,6 +100,7 @@ namespace ZypherServer
                         values[name] = value;
                     }
                     Console.WriteLine("[SERVER] Loaded secrets.txt");
+                    SecretsFolder = folder;
                     return values;
                 }
                 folder = Path.GetDirectoryName(folder);
@@ -121,6 +123,7 @@ namespace ZypherServer
         {
             Console.WriteLine("[SERVER] Zypher server");
             await InitDatabaseAsync();
+            LoadCertificate();                          // the TLS certificate (Net.cs)
 
             // These run in the background for as long as the server runs (they are not awaited).
             Task sweeper = RunExpirySweeperAsync();     // removes disappearing messages (Features.cs)
@@ -1269,6 +1272,11 @@ namespace ZypherServer
 
             try
             {
+                // First the TLS handshake: from here on everything on this connection is encrypted.
+                bool secure = await StartTlsAsync(client);
+                if (!secure)
+                    return;   // finally (below) closes the socket
+
                 while (true)
                 {
                     string line = await ReadMessageAsync(client);

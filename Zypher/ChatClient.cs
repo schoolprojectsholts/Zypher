@@ -1,14 +1,19 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Maui.Storage;
 
 namespace Zypher
 {
-    // The connection from the app to the ZypherServer, using the Socket class only.
+    // The connection from the app to the ZypherServer, using the Socket class.
+    // The connection is encrypted with TLS (SslStream on top of the socket), like on the server (Net.cs).
     // Every message is [4-byte length][UTF-8 text], exactly like on the server (Net.cs).
     //
     // There are two kinds of lines:
@@ -23,6 +28,10 @@ namespace Zypher
         public int ServerPort { get; set; } = 5000;
 
         private Socket socket;
+        private SslStream tls;   // the encrypted stream on top of the socket
+
+        // True if the server showed a different certificate than the one we remembered (see CheckServerCertificate).
+        public bool CertificateChanged { get; private set; }
 
         // Only one request at a time: we must know which answer belongs to which request.
         // (A SemaphoreSlim with 1 place works like lock, but it can be used around await.)
@@ -40,7 +49,7 @@ namespace Zypher
 
         public bool IsConnected
         {
-            get { return socket != null && socket.Connected; }
+            get { return socket != null && socket.Connected && tls != null; }
         }
 
         // Raised when the server closes the connection unexpectedly.
@@ -156,9 +165,55 @@ namespace Zypher
 
             Socket newSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
             await newSocket.ConnectAsync(ServerIp, ServerPort);
-            socket = newSocket;
 
-            Task listening = ListenForMessagesAsync(newSocket);   // runs in the background
+            // The TLS handshake: the server shows its certificate, CheckServerCertificate decides if we trust it,
+            // and both sides agree on the keys. From here on everything is encrypted.
+            SslStream newTls = new SslStream(new NetworkStream(newSocket, false), false);
+            SslClientAuthenticationOptions options = new SslClientAuthenticationOptions();
+            options.TargetHost = "ZypherServer";
+            options.RemoteCertificateValidationCallback = CheckServerCertificate;
+            try
+            {
+                await newTls.AuthenticateAsClientAsync(options);
+            }
+            catch
+            {
+                newTls.Dispose();
+                newSocket.Close();
+                if (CertificateChanged)
+                    throw new IOException("The server's certificate changed. Somebody may be in the middle.");
+                throw;
+            }
+
+            socket = newSocket;
+            tls = newTls;
+
+            Task listening = ListenForMessagesAsync(newSocket, newTls);   // runs in the background
+        }
+
+        // "Trust on first use" (like SSH): the first time we connect to a server, we remember the fingerprint
+        // (SHA-256) of its certificate. Every later connection must show the same certificate. If it is
+        // different, somebody may be pretending to be the server (a man in the middle), so we refuse.
+        private bool CheckServerCertificate(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors)
+        {
+            if (certificate == null)
+                return false;
+
+            string fingerprint = certificate.GetCertHashString(HashAlgorithmName.SHA256);
+            string key = "zypher_server_cert_" + ServerIp;
+            string saved = Preferences.Default.Get(key, "");
+
+            if (saved == "")
+            {
+                Preferences.Default.Set(key, fingerprint);   // the first time: remember it
+                return true;
+            }
+            if (saved == fingerprint)
+                return true;
+
+            System.Diagnostics.Debug.WriteLine("[ChatClient] The server's certificate changed!");
+            CertificateChanged = true;
+            return false;
         }
 
         // Sends one message: the length and the text together.
@@ -166,7 +221,8 @@ namespace Zypher
         private void Write(string message)
         {
             Socket current = socket;
-            if (current == null)
+            SslStream stream = tls;
+            if (current == null || stream == null)
                 throw new IOException("Not connected.");
 
             byte[] text = Encoding.UTF8.GetBytes(message);
@@ -177,20 +233,19 @@ namespace Zypher
 
             lock (current)
             {
-                int sent = 0;
-                while (sent < packet.Length)
-                    sent = sent + current.Send(packet, sent, packet.Length - sent, SocketFlags.None);
+                stream.Write(packet, 0, packet.Length);   // SslStream encrypts the bytes before they go out
+                stream.Flush();
             }
         }
 
         // Runs for as long as the connection is open: reads every line the server sends.
-        private async Task ListenForMessagesAsync(Socket mySocket)
+        private async Task ListenForMessagesAsync(Socket mySocket, SslStream myTls)
         {
             try
             {
                 while (true)
                 {
-                    string message = await ReadMessageAsync(mySocket);
+                    string message = await ReadMessageAsync(myTls);
                     if (message == null)
                         break;   // the server closed the connection
 
@@ -244,7 +299,7 @@ namespace Zypher
         }
 
         // Reads one whole message: 4 bytes of length, then the text. null = the connection closed.
-        private static async Task<string> ReadMessageAsync(Socket from)
+        private static async Task<string> ReadMessageAsync(Stream from)
         {
             byte[] lengthBuffer = new byte[4];
             if (!await ReceiveExactAsync(from, lengthBuffer, 4))
@@ -261,14 +316,13 @@ namespace Zypher
             return Encoding.UTF8.GetString(messageBuffer);
         }
 
-        // ReceiveAsync may give fewer bytes than asked for, so keep going. 0 means the server closed the connection.
-        private static async Task<bool> ReceiveExactAsync(Socket from, byte[] buffer, int count)
+        // ReadAsync may give fewer bytes than asked for, so keep going. 0 means the server closed the connection.
+        private static async Task<bool> ReceiveExactAsync(Stream from, byte[] buffer, int count)
         {
             int total = 0;
             while (total < count)
             {
-                ArraySegment<byte> freePart = new ArraySegment<byte>(buffer, total, count - total);
-                int received = await from.ReceiveAsync(freePart, SocketFlags.None);
+                int received = await from.ReadAsync(buffer, total, count - total);
                 if (received == 0)
                     return false;
                 total = total + received;
@@ -279,7 +333,20 @@ namespace Zypher
         public void Disconnect()
         {
             Socket old = socket;
+            SslStream oldTls = tls;
             socket = null;
+            tls = null;
+
+            if (oldTls != null)
+            {
+                try
+                {
+                    oldTls.Dispose();
+                }
+                catch
+                {
+                }
+            }
 
             if (old != null)
             {
