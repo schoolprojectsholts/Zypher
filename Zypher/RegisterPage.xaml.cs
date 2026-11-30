@@ -1,14 +1,10 @@
 ﻿using System;
-using System.Text.RegularExpressions;
 using Microsoft.Maui.Controls;
 
 namespace Zypher
 {
     public partial class RegisterPage : ContentPage
     {
-        private static Regex UsernameRegex = new Regex(@"^[A-Za-z0-9_]{3,20}$");
-        private static Regex EmailRegex = new Regex(@"^[^@\s|]+@[^@\s|]+\.[^@\s|]+$");
-
         public RegisterPage(string prefillUsername)
         {
             InitializeComponent();
@@ -24,12 +20,12 @@ namespace Zypher
             string password = Input.RawTextOf(PasswordEntry);
             string confirm = Input.RawTextOf(ConfirmEntry);
 
-            if (!UsernameRegex.IsMatch(username))
+            if (!Input.IsValidUsername(username))
             {
                 ShowError("Username must be 3-20 letters, numbers or underscores.");
                 return;
             }
-            if (!EmailRegex.IsMatch(email))
+            if (!Input.IsValidEmail(email))
             {
                 ShowError("Please enter a valid email address.");
                 return;

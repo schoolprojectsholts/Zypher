@@ -1,6 +1,7 @@
 using System;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Zypher
 {
@@ -19,6 +20,21 @@ namespace Zypher
     // Small helpers for reading what the user typed on the login and sign-up pages.
     public static class Input
     {
+        // The same rules as on the server (Program.cs), so mistakes are caught before anything is sent.
+        private static Regex UsernameRegex = new Regex(@"^[A-Za-z0-9_]{3,20}$");
+        private static Regex EmailRegex = new Regex(@"^[^@\s|]+@[^@\s|]+\.[^@\s|]+$");
+
+        // 3-20 English letters, digits or _ (no spaces, no '|', which separates the parts of a command).
+        public static bool IsValidUsername(string username)
+        {
+            return UsernameRegex.IsMatch(username);
+        }
+
+        public static bool IsValidEmail(string email)
+        {
+            return EmailRegex.IsMatch(email);
+        }
+
         // The text of an Entry without spaces at the ends ("" if it is empty).
         public static string TextOf(Microsoft.Maui.Controls.Entry entry)
         {

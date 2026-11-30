@@ -39,6 +39,13 @@ namespace Zypher
                 ShowError("Please enter both username and password.");
                 return;
             }
+            // Check the username before sending it: a wrong one (spaces, '|', too long...) would never
+            // log in anyway, and '|' would even break the LOGIN command into wrong parts.
+            if (!Input.IsValidUsername(username))
+            {
+                ShowError("Username must be 3-20 letters, numbers or underscores.");
+                return;
+            }
 
             // Hash it right away: the password itself is never sent or saved anywhere.
             string passwordHash = CryptoHelper.HashPassword(password);
