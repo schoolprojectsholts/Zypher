@@ -32,15 +32,6 @@ namespace ZypherServer
         // Port the chat server listens on. The apps must connect to this same port.
         private const int Port = 5000;
 
-        // Database login (XAMPP default: root, empty password, port 3306).
-        private const string DbUser = "root";
-        private const string DbPassword = "";
-
-        private const string ServerConnectionString =
-            "Server=localhost;Port=3306;User ID=" + DbUser + ";Password=" + DbPassword + ";";
-        private const string ConnectionString =
-            "Server=localhost;Port=3306;Database=zypher;User ID=" + DbUser + ";Password=" + DbPassword + ";";
-
         // Email settings, used to send verification codes (Gmail, with an "App password").
         // If SmtpUser is empty, the codes are printed in this console instead (good for testing).
         private const string SmtpHost = "smtp.gmail.com";
@@ -54,6 +45,14 @@ namespace ZypherServer
         private static string SmtpPass = Secret("SmtpPass");          // the Gmail app password
         private static string FromAddress = Secret("FromAddress");    // the sender people see (empty = SmtpUser)
         private static string GiphyApiKey = Secret("GiphyApiKey");    // empty = GIF search is off
+
+        // Database login, from secrets.txt (DbUser, DbPassword) - never written in the code.
+        // Use a MySQL user that can only reach the zypher database (see secrets.example.txt).
+        // If they are missing, the XAMPP default is used (root, empty password) with a warning.
+        private static string DbUser = SecretOrDefault("DbUser", "root");
+        private static string DbPassword = Secret("DbPassword");
+        private static string ServerConnectionString = BuildConnectionString(false);   // no database chosen (to create it)
+        private static string ConnectionString = BuildConnectionString(true);          // the zypher database
 
         private const int CodeMinutes = 10;      // how long a code stays valid
         private const int MaxCodeTries = 5;      // wrong guesses allowed per code
@@ -117,6 +116,29 @@ namespace ZypherServer
             return "";
         }
 
+        // Like Secret, but gives back defaultValue when the line is missing or empty.
+        private static string SecretOrDefault(string name, string defaultValue)
+        {
+            string value = Secret(name);
+            if (value == "")
+                return defaultValue;
+            return value;
+        }
+
+        // Builds the MySQL connection text. MySqlConnectionStringBuilder takes care of special
+        // characters (a password with ';' in it would break a string we glued together ourselves).
+        private static string BuildConnectionString(bool withDatabase)
+        {
+            MySqlConnectionStringBuilder builder = new MySqlConnectionStringBuilder();
+            builder.Server = "localhost";
+            builder.Port = 3306;
+            builder.UserID = DbUser;
+            builder.Password = DbPassword;
+            if (withDatabase)
+                builder.Database = "zypher";
+            return builder.ConnectionString;
+        }
+
         // ======================= START =======================
 
         private static async Task Main(string[] args)
@@ -158,6 +180,11 @@ namespace ZypherServer
 
         private static async Task InitDatabaseAsync()
         {
+            if (DbUser == "root")
+                Console.WriteLine("[DB] Warning: connecting as root. Put DbUser and DbPassword (a user only for zypher) in secrets.txt.");
+            else
+                Console.WriteLine("[DB] Connecting as " + DbUser);
+
             try
             {
                 // Create the database itself if it doesn't exist yet.
