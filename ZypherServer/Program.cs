@@ -121,7 +121,7 @@ namespace ZypherServer
 
             // These run in the background for as long as the server runs (they are not awaited).
             Task sweeper = ChatService.RunExpirySweeperAsync();     // removes disappearing messages (ChatService.cs)
-            Task reminders = RunReminderLoopAsync();    // sends reminders on time (Reminders.cs)
+            Task reminders = ReminderService.RunReminderLoopAsync();    // sends reminders on time (ReminderService.cs)
             Task check = CheckServicesAsync();          // checks that Gmail, GIPHY and Google answer (WebRequests.cs)
 
             Socket listener = CreateListener(Port);
@@ -226,7 +226,7 @@ namespace ZypherServer
                     await ChatService.InitExtrasAsync(conn);
                     await InitKeysAsync(conn);
                     await InitGoogleAsync(conn);
-                    await InitRemindersAsync(conn);
+                    await ReminderService.InitRemindersAsync(conn);
                     await InitPollsAsync(conn);
                     await InitSessionsAsync(conn);
                 }
@@ -357,7 +357,7 @@ namespace ZypherServer
                     case "SETAVATAR": return await SetAvatarAsync(username, Arg(p, 1));
                     case "SESSION": return await NewSessionAsync(username);
                     case "LOGOUT": return await LogoutAsync(Arg(p, 1));
-                    case "REMIND": return await AddReminderAsync(username, line);
+                    case "REMIND": return await ReminderService.AddReminderAsync(username, line);
                     case "POLL": return await CreatePollAsync(username, line);
                     case "VOTE": return await VoteAsync(username, line);
 
@@ -691,7 +691,7 @@ namespace ZypherServer
         }
 
         // The user's connection, or null if they are not online.
-        private static ClientSession GetClient(string username)
+        internal static ClientSession GetClient(string username)
         {
             lock (Clients)
             {
@@ -765,7 +765,7 @@ namespace ZypherServer
                             client.Username = result.LoggedInUser;
                             await AddClientAsync(client);
                             Console.WriteLine("[SERVER] " + client.Username + " logged in. (" + OnlineCount() + " online)");
-                            Task missed = DeliverMissedRemindersAsync(client.Username);   // reminders that came while offline
+                            Task missed = ReminderService.DeliverMissedRemindersAsync(client.Username);   // reminders that came while offline
                         }
                     }
                     else if (!await CheckCommandLimitsAsync(client, line))

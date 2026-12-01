@@ -20,14 +20,14 @@ namespace ZypherServer
     // A reminder is marked "delivered" only after it was really sent. If sending fails, it stays
     // in the table and is sent when the person logs in again. If something else goes wrong
     // (for example the database is busy), it goes back into the queue and is tried again later.
-    internal partial class Program
+    internal static class ReminderService
     {
         private const int ReminderRetrySeconds = 30;
 
         // Each item is a reminder id, and its priority is the time it is due (UTC).
         private static PriorityQueue<long, DateTime> ReminderQueue = new PriorityQueue<long, DateTime>();
 
-        private static async Task InitRemindersAsync(MySqlConnection conn)
+        internal static async Task InitRemindersAsync(MySqlConnection conn)
         {
             // One row per person to remind (a reminder for a whole group = one row per member).
             await Database.RunSqlAsync(conn, @"
@@ -81,7 +81,7 @@ namespace ZypherServer
         }
 
         // REMIND|chat|dueUnixSeconds|everyone|ENC1:...
-        private static async Task<string> AddReminderAsync(string username, string line)
+        internal static async Task<string> AddReminderAsync(string username, string line)
         {
             string[] p = line.Split('|', 5);
             if (p.Length < 5)
@@ -145,7 +145,7 @@ namespace ZypherServer
         }
 
         // Runs for the whole life of the server: once a second, sends every reminder that is due.
-        private static async Task RunReminderLoopAsync()
+        internal static async Task RunReminderLoopAsync()
         {
             while (true)
             {
@@ -200,7 +200,7 @@ namespace ZypherServer
         }
 
         // Right after a login: every reminder that became due while this person was offline.
-        private static async Task DeliverMissedRemindersAsync(string username)
+        internal static async Task DeliverMissedRemindersAsync(string username)
         {
             try
             {
@@ -241,11 +241,11 @@ namespace ZypherServer
             }
         }
 
-        // Like NotifyAsync, but tells us if the message was really sent:
+        // Like Program.NotifyAsync, but tells us if the message was really sent:
         // false if the person is offline or sending to their app failed.
         private static async Task<bool> TrySendToUserAsync(string username, string message)
         {
-            ClientSession client = GetClient(username);
+            ClientSession client = Program.GetClient(username);
             if (client == null)
                 return false;
             try
