@@ -28,28 +28,22 @@ namespace ZypherServer
 
         private static async Task InitKeysAsync(MySqlConnection conn)
         {
-            string[] statements =
+            try
             {
-                "ALTER TABLE accounts ADD COLUMN IF NOT EXISTS public_key VARCHAR(400) NULL;",
-                @"CREATE TABLE IF NOT EXISTS chat_keys (
+                // (AddColumnIfMissingAsync works on MySQL and MariaDB.)
+                await AddColumnIfMissingAsync(conn, "accounts", "public_key", "VARCHAR(400) NULL");
+                await RunSqlAsync(conn, @"CREATE TABLE IF NOT EXISTS chat_keys (
                     conversation_id INT NOT NULL,
                     username VARCHAR(20) NOT NULL,
                     wrapped_by VARCHAR(20) NOT NULL,
                     wrapper_pub VARCHAR(400) NOT NULL,
                     wrapped_key VARCHAR(400) NOT NULL,
                     PRIMARY KEY (conversation_id, username)
-                );"
-            };
-            foreach (string sql in statements)
+                );");
+            }
+            catch (Exception ex)
             {
-                try
-                {
-                    await RunSqlAsync(conn, sql);
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine("[SERVER] Could not set up the encryption tables: " + ex.Message);
-                }
+                Console.WriteLine("[SERVER] Could not set up the encryption tables: " + ex.Message);
             }
         }
 

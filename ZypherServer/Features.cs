@@ -23,25 +23,19 @@ namespace ZypherServer
 
         private static async Task InitExtrasAsync(MySqlConnection conn)
         {
-            string[] statements =
+            // New columns for tables made by older versions (AddColumnIfMissingAsync works on MySQL and MariaDB).
+            try
             {
-                "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS bio VARCHAR(150) NOT NULL DEFAULT '';",
-                "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS avatar_file VARCHAR(64) NULL;",
-                "ALTER TABLE conversation_members ADD COLUMN IF NOT EXISTS last_read_id BIGINT NOT NULL DEFAULT 0;",
-                "ALTER TABLE conversations ADD COLUMN IF NOT EXISTS ttl_seconds INT NOT NULL DEFAULT 0;",
-                "ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS expires_at DATETIME NULL;",
-                "CREATE TABLE IF NOT EXISTS once_views (message_id BIGINT NOT NULL, username VARCHAR(20) NOT NULL, PRIMARY KEY (message_id, username));"
-            };
-            foreach (string sql in statements)
+                await AddColumnIfMissingAsync(conn, "conversations", "bio", "VARCHAR(150) NOT NULL DEFAULT ''");
+                await AddColumnIfMissingAsync(conn, "conversations", "avatar_file", "VARCHAR(64) NULL");
+                await AddColumnIfMissingAsync(conn, "conversation_members", "last_read_id", "BIGINT NOT NULL DEFAULT 0");
+                await AddColumnIfMissingAsync(conn, "conversations", "ttl_seconds", "INT NOT NULL DEFAULT 0");
+                await AddColumnIfMissingAsync(conn, "chat_messages", "expires_at", "DATETIME NULL");
+                await RunSqlAsync(conn, "CREATE TABLE IF NOT EXISTS once_views (message_id BIGINT NOT NULL, username VARCHAR(20) NOT NULL, PRIMARY KEY (message_id, username));");
+            }
+            catch (Exception ex)
             {
-                try
-                {
-                    await RunSqlAsync(conn, sql);
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine("[SERVER] Could not update the tables: " + ex.Message);
-                }
+                Console.WriteLine("[SERVER] Could not update the tables: " + ex.Message);
             }
         }
 
