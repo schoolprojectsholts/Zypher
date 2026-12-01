@@ -1230,11 +1230,32 @@ namespace ZypherServer
         // dictionary is inside lock (Clients): only one thread at a time may touch it.
         private static Dictionary<string, Socket> Clients = new Dictionary<string, Socket>(StringComparer.OrdinalIgnoreCase);
 
-        private static void AddClient(string username, Socket socket)
+        // Saves the user's socket. If the user was already connected from another place
+        // (another device or another window), the OLD connection is closed: only the newest
+        // login stays. Before closing, the old app is told why (KICKED), so it logs out
+        // instead of reconnecting by itself.
+        private static async Task AddClientAsync(string username, Socket socket)
         {
+            Socket old = null;
             lock (Clients)
             {
+                if (Clients.ContainsKey(username) && Clients[username] != socket)
+                    old = Clients[username];
                 Clients[username] = socket;
+            }
+
+            if (old != null)
+            {
+                Console.WriteLine("[SERVER] " + username + " logged in again - closing the old connection");
+                try
+                {
+                    await SendMessageAsync(old, "KICKED|You logged in on another device");
+                }
+                catch
+                {
+                    // the old connection is already broken - closing it is enough
+                }
+                CloseSocket(old);   // its HandleClientAsync notices; RemoveClient won't remove the new socket
             }
         }
 
@@ -1322,7 +1343,7 @@ namespace ZypherServer
                         if (result.LoggedInUser != null)
                         {
                             username = result.LoggedInUser;
-                            AddClient(username, client);
+                            await AddClientAsync(username, client);
                             Console.WriteLine("[SERVER] " + username + " logged in. (" + OnlineCount() + " online)");
                             Task missed = DeliverMissedRemindersAsync(username);   // reminders that came while offline
                         }

@@ -75,6 +75,10 @@ namespace Zypher
         // Raised when the server closes the connection unexpectedly.
         public event Action Disconnected;
 
+        // Raised when the server closed the connection because the same user logged in somewhere else
+        // (the server sent KICKED). Then the app must NOT reconnect by itself, it logs out.
+        public event Action Kicked;
+
         // =================== REQUESTS ===================
 
         // Sends one command, waits for the server's answer, and returns it.
@@ -293,6 +297,7 @@ namespace Zypher
         // Runs for as long as the connection is open: reads every line the server sends.
         private async Task ListenForMessagesAsync(Socket mySocket, SslStream myTls)
         {
+            bool kickedOut = false;
             try
             {
                 while (true)
@@ -301,7 +306,11 @@ namespace Zypher
                     if (message == null)
                         break;   // the server closed the connection
 
-                    if (IsChatLine(message))
+                    if (message.StartsWith("KICKED|"))
+                    {
+                        kickedOut = true;   // the server will close the connection right after this
+                    }
+                    else if (IsChatLine(message))
                     {
                         DeliverChatLine(message);
                     }
@@ -341,8 +350,15 @@ namespace Zypher
                     {
                     }
                 }
-                if (current && Disconnected != null)
+                if (current && kickedOut)
+                {
+                    if (Kicked != null)
+                        Kicked();
+                }
+                else if (current && Disconnected != null)
+                {
                     Disconnected();
+                }
             }
         }
 

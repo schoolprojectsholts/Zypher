@@ -93,6 +93,7 @@ namespace Zypher
             LocalNet.StateChanged += OnNetworkStateChanged;
             LocalNet.BackOnline += OnBackOnline;
             LocalNet.MustLogInAgain += OnMustLogInAgain;
+            UserSession.Connection.Kicked += OnKicked;
         }
 
         private void OnSizeChanged(object sender, EventArgs e)
@@ -204,6 +205,18 @@ namespace Zypher
             bannerVersion++;
             bannerText.Text = "The server is back, but it needs you to log in again (log out, then log in).";
             banner.IsVisible = true;
+        }
+
+        // The same user logged in on another device, so the server closed this connection.
+        private void OnKicked()
+        {
+            MainThread.BeginInvokeOnMainThread(ShowKicked);
+        }
+
+        private async void ShowKicked()
+        {
+            await DisplayAlert("Logged out", "You logged in on another device, so you were logged out here.", "OK");
+            OnLogout();
         }
 
         // =================== REMINDERS ===================
@@ -367,6 +380,7 @@ namespace Zypher
             LocalNet.StateChanged -= OnNetworkStateChanged;
             LocalNet.BackOnline -= OnBackOnline;
             LocalNet.MustLogInAgain -= OnMustLogInAgain;
+            UserSession.Connection.Kicked -= OnKicked;
             UserSession.Connection.DetachChatHandler();
             await UserSession.LogoutAsync();      // deletes the token on the server, forgets the user, closes the connection
             await Navigation.PopToRootAsync();    // back to the login page
