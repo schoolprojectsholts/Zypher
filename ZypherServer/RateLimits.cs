@@ -20,6 +20,12 @@ namespace ZypherServer
     //                     (a failed sign-up says "Username or email is already taken", so without
     //                     this limit someone could test thousands of names to find who has an account)
     //
+    //
+    // After login (CheckCommandLimitsAsync):
+    //   every command         at most CommandsPerSecond per user (live drawing alone sends up to 25 a second)
+    //   expensive commands    a limit per minute: GIFS (uses our GIPHY quota), REMIND, SESSION,
+    //                         SEARCHDATA (a big answer), photos (saved to disk), new chats and polls
+    //
     // "Locked" means: the command is refused until the old tries are more than the time window ago.
     // The counters are kept in memory, so restarting the server clears them.
     internal partial class Program
@@ -32,6 +38,19 @@ namespace ZypherServer
 
         private const int EmailsPerAddressPerHour = 5;
         private const int EmailsPerIpPerHour = 10;
+
+        private const int CommandsPerSecond = 40;
+
+        // A 1-second window of commands for one user: when it started and how many came in it.
+        private class CommandWindow
+        {
+            public DateTime Start;
+            public int Count;
+        }
+
+        // username -> its current window. Every use is inside lock (CommandWindows).
+        private static Dictionary<string, CommandWindow> CommandWindows =
+            new Dictionary<string, CommandWindow>(StringComparer.OrdinalIgnoreCase);
 
         // For every key (for example "login-user:adam" or "mail-ip:10.0.0.5"): the times of the tries.
         // Many apps are handled at the same time, so every use of it is inside lock (Attempts).
@@ -115,6 +134,103 @@ namespace ZypherServer
             {
                 Attempts.Remove(key);
             }
+        }
+
+        // =================== AFTER LOGIN ===================
+
+        // Counts one more command for this user. False if they sent more than CommandsPerSecond in this second.
+        private static bool AllowCommand(string username)
+        {
+            DateTime now = DateTime.UtcNow;
+            lock (CommandWindows)
+            {
+                CommandWindow window;
+                if (CommandWindows.ContainsKey(username))
+                {
+                    window = CommandWindows[username];
+                }
+                else
+                {
+                    window = new CommandWindow();
+                    window.Start = now;
+                    CommandWindows[username] = window;
+                }
+
+                // A new second started: count from zero again.
+                if ((now - window.Start).TotalSeconds >= 1)
+                {
+                    window.Start = now;
+                    window.Count = 0;
+                }
+
+                window.Count++;
+                return window.Count <= CommandsPerSecond;
+            }
+        }
+
+        // How many times a minute a command may be used (0 = no extra limit).
+        private static int PerMinuteLimit(string command)
+        {
+            switch (command)
+            {
+                case "GIFS": return 20;          // every search calls GIPHY, and our key has a quota
+                case "REMIND": return 10;
+                case "SESSION": return 5;
+                case "SEARCHDATA": return 5;     // a big answer
+                case "IMG": return 20;           // photos are saved to the disk
+                case "IMGONCE": return 20;
+                case "SETAVATAR": return 10;
+                case "SETGROUPAVATAR": return 10;
+                case "DM": return 20;            // new chats
+                case "GROUP": return 20;
+                case "POLL": return 20;
+                default: return 0;
+            }
+        }
+
+        // Commands that get no answer from the server (the app doesn't wait for one).
+        private static bool IsOneWayCommand(string command)
+        {
+            return command == "MSG" || command == "GIF" || command == "IMG" || command == "IMGONCE"
+                || command == "TYPING" || command == "DRAW" || command == "READ";
+        }
+
+        // Checks the limits for one command after login. True = go on and run it.
+        // False = refused: commands that expect an answer get "ERR|...", one-way commands are just
+        // dropped (an answer nobody waits for would be taken as the answer to the app's next request).
+        private static async Task<bool> CheckCommandLimitsAsync(Socket client, string username, string line)
+        {
+            string command = line;
+            int bar = line.IndexOf('|');
+            if (bar >= 0)
+                command = line.Substring(0, bar);
+            command = command.ToUpperInvariant();
+
+            string refused = null;
+            if (!AllowCommand(username))
+            {
+                refused = "Too many commands";
+            }
+            else
+            {
+                int limit = PerMinuteLimit(command);
+                if (limit > 0)
+                {
+                    string key = "cmd-" + command + ":" + username.ToLowerInvariant();
+                    if (CountRecent(key, 1) >= limit)
+                        refused = "Too many " + command + " requests";
+                    else
+                        AddAttempt(key);
+                }
+            }
+
+            if (refused == null)
+                return true;
+
+            Console.WriteLine("[LIMIT] " + username + ": " + refused);
+            if (!IsOneWayCommand(command))
+                await SendMessageAsync(client, "ERR|" + refused + ". Please wait a moment and try again");
+            return false;
         }
 
         // Every account command goes through here: first check the limits, then run the command

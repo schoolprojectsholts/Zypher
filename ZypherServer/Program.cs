@@ -1388,6 +1388,10 @@ namespace ZypherServer
                             Task missed = DeliverMissedRemindersAsync(username);   // reminders that came while offline
                         }
                     }
+                    else if (!await CheckCommandLimitsAsync(client, username, line))
+                    {
+                        // Too many commands too fast (RateLimits.cs): this one was refused, wait for the next.
+                    }
                     else if (line.StartsWith("MSG|"))
                     {
                         await SendTextAsync(username, line);
