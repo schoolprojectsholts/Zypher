@@ -16,6 +16,10 @@ namespace ZypherTrainer
     //     for every picture, error = score - correctAnswer (1 for document, 0 for photo)
     //     move every weight a little in the direction that makes the error smaller.
     //
+    // CLASS WEIGHTS: if there are many more documents than photos (or the other way round), the model
+    // could just learn to say "document" almost always. So every picture's error is multiplied by a
+    // weight: the smaller kind gets a bigger weight, and both kinds count the same in total.
+    //
     // Before training, every one of the 1000 numbers is "standardized" ((x - mean) / std, using the
     // training pictures), so all numbers have a similar size and no single one takes over.
     public class DocumentModel
@@ -58,7 +62,19 @@ namespace ZypherTrainer
             foreach (float[] f in features)
                 scaled.Add(Standardize(f));
 
-            // 2. Gradient descent.
+            // 2. The class weights: total / (2 * how many of this kind).
+            int documents = 0;
+            foreach (int label in labels)
+            {
+                if (label == 1)
+                    documents++;
+            }
+            int photos = count - documents;
+            double documentWeight = (double)count / (2 * Math.Max(documents, 1));
+            double photoWeight = (double)count / (2 * Math.Max(photos, 1));
+            Console.WriteLine("  class weights: document " + documentWeight.ToString("0.00") + ", photo " + photoWeight.ToString("0.00"));
+
+            // 3. Gradient descent.
             Weights = new float[n];
             Bias = 0;
             for (int epoch = 1; epoch <= epochs; epoch++)
@@ -70,7 +86,10 @@ namespace ZypherTrainer
                 for (int i = 0; i < count; i++)
                 {
                     double score = Sigmoid(Z(scaled[i]));
-                    double error = score - labels[i];
+                    double weight = photoWeight;
+                    if (labels[i] == 1)
+                        weight = documentWeight;
+                    double error = (score - labels[i]) * weight;
                     for (int j = 0; j < n; j++)
                         gradient[j] += error * scaled[i][j];
                     biasGradient += error;
@@ -78,9 +97,9 @@ namespace ZypherTrainer
                     // "Log loss": how wrong we are (only printed, to watch it go down).
                     double p = Math.Min(Math.Max(score, 1e-7), 1 - 1e-7);
                     if (labels[i] == 1)
-                        loss -= Math.Log(p);
+                        loss -= weight * Math.Log(p);
                     else
-                        loss -= Math.Log(1 - p);
+                        loss -= weight * Math.Log(1 - p);
                 }
 
                 for (int j = 0; j < n; j++)

@@ -10,6 +10,9 @@ namespace ZypherTrainer
     // Folders (outside the Git repo - the pictures are not uploaded):
     //     C:\Users\<you>\ZypherAI\mobilenetv2-12.onnx     the ready-made image model (downloaded once)
     //     C:\Users\<you>\ZypherAI\data\document\           pictures of documents (made up - no real IDs!)
+    //                                                     (files named synthetic_... were made by a computer program,
+    //                                                      not photographed: they are only used for LEARNING, never
+    //                                                      for the test, so the test measures real photos only)
     //     C:\Users\<you>\ZypherAI\data\photo\              regular pictures
     // Result:
     //     C:\Users\<you>\ZypherAI\document-classifier.json  our trained model (later copied into the app)
@@ -155,16 +158,32 @@ namespace ZypherTrainer
             }
         }
 
+        // Made by a program, not photographed (see the top of this file).
+        private static bool IsSynthetic(string file)
+        {
+            return Path.GetFileName(file).ToLowerInvariant().StartsWith("synthetic_");
+        }
+
         private static void Split(List<string> files, int label, List<string> trainFiles, List<int> trainLabels,
             List<string> testFiles, List<int> testLabels)
         {
-            int testCount = (int)Math.Round(files.Count * TestShare);
-            if (testCount < 1)
+            // Only REAL photos can go to the test.
+            int realCount = 0;
+            foreach (string f in files)
+            {
+                if (!IsSynthetic(f))
+                    realCount++;
+            }
+            int testCount = (int)Math.Round(realCount * TestShare);
+            if (testCount < 1 && realCount > 1)
                 testCount = 1;
+
+            int testsTaken = 0;
             for (int i = 0; i < files.Count; i++)
             {
-                if (i < testCount)
+                if (!IsSynthetic(files[i]) && testsTaken < testCount)
                 {
+                    testsTaken++;
                     testFiles.Add(files[i]);
                     testLabels.Add(label);
                 }

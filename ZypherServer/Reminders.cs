@@ -245,12 +245,12 @@ namespace ZypherServer
         // false if the person is offline or sending to their app failed.
         private static async Task<bool> TrySendToUserAsync(string username, string message)
         {
-            Socket socket = GetClient(username);
-            if (socket == null)
+            ClientSession client = GetClient(username);
+            if (client == null)
                 return false;
             try
             {
-                await SendMessageAsync(socket, message);
+                await client.SendAsync(message);
                 return true;
             }
             catch (Exception ex)

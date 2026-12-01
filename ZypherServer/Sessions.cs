@@ -135,11 +135,11 @@ namespace ZypherServer
                 await del.ExecuteNonQueryAsync();
             }
 
-            Socket online = GetClient(username);
+            ClientSession online = GetClient(username);
             if (online != null)
             {
                 Console.WriteLine("[SESSION] Password reset: disconnected " + username);
-                CloseSocket(online);   // its HandleClientAsync notices and cleans up (RemoveClient)
+                online.Close();   // its HandleClientAsync notices and cleans up (RemoveClient)
             }
         }
 

@@ -875,7 +875,7 @@ namespace ZypherServer
             using (MySqlConnection conn = await OpenAsync())
             {
                 // First read all the rows (one reader at a time per connection), then build the lines.
-                List<string[]> rows = new List<string[]>();
+                List<ChatSummary> chats = new List<ChatSummary>();
                 using (MySqlCommand cmd = new MySqlCommand(sql, conn))
                 {
                     cmd.Parameters.AddWithValue("@u", username);
@@ -883,11 +883,13 @@ namespace ZypherServer
                     {
                         while (await r.ReadAsync())
                         {
-                            string id = r.GetInt32(0).ToString();
-                            string type = r.GetString(1);
-                            string title = r.IsDBNull(2) ? "(unknown)" : r.GetString(2);
-                            string sender = r.IsDBNull(3) ? "" : r.GetString(3);
-                            string kind = r.IsDBNull(4) ? "" : r.GetString(4);
+                            ChatSummary chat = new ChatSummary();
+                            chat.Id = r.GetInt32(0);
+                            chat.Type = r.GetString(1);
+                            chat.Title = r.IsDBNull(2) ? "(unknown)" : r.GetString(2);
+                            chat.LastSender = r.IsDBNull(3) ? "" : r.GetString(3);
+                            chat.LastKind = r.IsDBNull(4) ? "" : r.GetString(4);
+                            string kind = chat.LastKind;
 
                             string content = "";
                             if (kind == "text" && !r.IsDBNull(5))
@@ -903,32 +905,27 @@ namespace ZypherServer
                                     content = OneLine(content, 60);   // an old message from before encryption
                                 }
                             }
-                            rows.Add(new string[] { id, type, title, sender, kind, content });
+                            chat.LastText = content;
+                            chats.Add(chat);
                         }
                     }
                 }
 
                 List<string> lines = new List<string>();
-                foreach (string[] row in rows)
+                foreach (ChatSummary chat in chats)
                 {
-                    string id = row[0], type = row[1], title = row[2], sender = row[3], kind = row[4], content = row[5];
-
                     // A direct chat shows the other person's display name (if they set one).
-                    string other = "";
-                    if (type == "dm")
+                    chat.OtherUser = "";
+                    if (chat.Type == "dm")
                     {
-                        other = title;
-                        string display = await GetDisplayNameAsync(conn, other);
+                        chat.OtherUser = chat.Title;
+                        string display = await GetDisplayNameAsync(conn, chat.OtherUser);
                         if (display != "")
-                            title = display;
+                            chat.Title = display;
                     }
+                    chat.Title = OneLine(chat.Title, 40);
 
-                    string preview = "";
-                    if (kind == "")
-                        preview = "No messages yet";
-
-                    lines.Add(id + "\t" + type + "\t" + OneLine(title, 40) + "\t" + preview + "\t" +
-                              other + "\t" + sender + "\t" + kind + "\t" + content);
+                    lines.Add(chat.ToLine());   // Message.cs
                 }
                 return "CHATS|" + string.Join("\n", lines);
             }
@@ -1286,53 +1283,53 @@ namespace ZypherServer
 
         // =================== WHO IS ONLINE ===================
 
-        // The logged-in apps. Key = username, value = that app's socket.
+        // The logged-in apps. Key = username, value = that app's ClientSession (ClientSession.cs).
         // Many apps are handled at the same time (on different threads), so every use of the
         // dictionary is inside lock (Clients): only one thread at a time may touch it.
-        private static Dictionary<string, Socket> Clients = new Dictionary<string, Socket>(StringComparer.OrdinalIgnoreCase);
+        private static Dictionary<string, ClientSession> Clients = new Dictionary<string, ClientSession>(StringComparer.OrdinalIgnoreCase);
 
-        // Saves the user's socket. If the user was already connected from another place
+        // Saves the user's connection. If the user was already connected from another place
         // (another device or another window), the OLD connection is closed: only the newest
         // login stays. Before closing, the old app is told why (KICKED), so it logs out
         // instead of reconnecting by itself.
-        private static async Task AddClientAsync(string username, Socket socket)
+        private static async Task AddClientAsync(ClientSession client)
         {
-            Socket old = null;
+            ClientSession old = null;
             lock (Clients)
             {
-                if (Clients.ContainsKey(username) && Clients[username] != socket)
-                    old = Clients[username];
-                Clients[username] = socket;
+                if (Clients.ContainsKey(client.Username) && Clients[client.Username] != client)
+                    old = Clients[client.Username];
+                Clients[client.Username] = client;
             }
 
             if (old != null)
             {
-                Console.WriteLine("[SERVER] " + username + " logged in again - closing the old connection");
+                Console.WriteLine("[SERVER] " + client.Username + " logged in again - closing the old connection");
                 try
                 {
-                    await SendMessageAsync(old, "KICKED|You logged in on another device");
+                    await old.SendAsync("KICKED|You logged in on another device");
                 }
                 catch
                 {
                     // the old connection is already broken - closing it is enough
                 }
-                CloseSocket(old);   // its HandleClientAsync notices; RemoveClient won't remove the new socket
+                old.Close();   // its HandleClientAsync notices; RemoveClient won't remove the new one
             }
         }
 
-        // Removes the user, but only if this is still their socket
+        // Removes the user, but only if this is still their connection
         // (they may have logged in again from another device in the meantime).
-        private static void RemoveClient(string username, Socket socket)
+        private static void RemoveClient(ClientSession client)
         {
             lock (Clients)
             {
-                if (Clients.ContainsKey(username) && Clients[username] == socket)
-                    Clients.Remove(username);
+                if (Clients.ContainsKey(client.Username) && Clients[client.Username] == client)
+                    Clients.Remove(client.Username);
             }
         }
 
-        // The user's socket, or null if they are not online.
-        private static Socket GetClient(string username)
+        // The user's connection, or null if they are not online.
+        private static ClientSession GetClient(string username)
         {
             lock (Clients)
             {
@@ -1353,12 +1350,12 @@ namespace ZypherServer
         // Sends a line to one user, if they are online.
         private static async Task NotifyAsync(string username, string message)
         {
-            Socket socket = GetClient(username);
-            if (socket == null)
+            ClientSession client = GetClient(username);
+            if (client == null)
                 return;
             try
             {
-                await SendMessageAsync(socket, message);
+                await client.SendAsync(message);
             }
             catch
             {
@@ -1368,48 +1365,48 @@ namespace ZypherServer
 
         // =================== ONE CONNECTED APP ===================
 
-        // One of these runs for every connected app, each with its own socket.
-        private static async Task HandleClientAsync(Socket client)
+        // One of these runs for every connected app, each with its own ClientSession.
+        private static async Task HandleClientAsync(Socket socket)
         {
-            string username = null;   // stays null until the login succeeds
-            string ip = IpOf(client); // used to limit tries per computer/phone (RateLimits.cs)
+            ClientSession client = new ClientSession(socket);
 
             // Too many connections already (in total, or from this IP)? Refuse this one (Net.cs).
-            if (!TryAddConnection(ip))
+            if (!TryAddConnection(client.Ip))
             {
-                Console.WriteLine("[LIMIT] Too many connections, refused " + ip);
-                CloseSocket(client);
+                Console.WriteLine("[LIMIT] Too many connections, refused " + client.Ip);
+                client.Close();
                 return;
             }
 
             try
             {
                 // First the TLS handshake: from here on everything on this connection is encrypted.
-                bool secure = await StartTlsAsync(client);
+                bool secure = await client.StartTlsAsync(Certificate);
                 if (!secure)
-                    return;   // finally (below) closes the socket
+                    return;   // finally (below) closes the connection
 
                 while (true)
                 {
-                    string line = await ReadMessageAsync(client, username != null);
+                    string line = await client.ReadMessageAsync();
                     if (line == null)
                         break;   // the app disconnected
 
+                    string username = client.Username;
                     if (username == null)
                     {
                         // Not logged in yet: only account commands are allowed.
-                        AuthResult result = await HandleAuthAsync(line.Split('|'), ip);
-                        await SendMessageAsync(client, result.Reply);
+                        AuthResult result = await HandleAuthAsync(line.Split('|'), client.Ip);
+                        await client.SendAsync(result.Reply);
 
                         if (result.LoggedInUser != null)
                         {
-                            username = result.LoggedInUser;
-                            await AddClientAsync(username, client);
-                            Console.WriteLine("[SERVER] " + username + " logged in. (" + OnlineCount() + " online)");
-                            Task missed = DeliverMissedRemindersAsync(username);   // reminders that came while offline
+                            client.Username = result.LoggedInUser;
+                            await AddClientAsync(client);
+                            Console.WriteLine("[SERVER] " + client.Username + " logged in. (" + OnlineCount() + " online)");
+                            Task missed = DeliverMissedRemindersAsync(client.Username);   // reminders that came while offline
                         }
                     }
-                    else if (!await CheckCommandLimitsAsync(client, username, line))
+                    else if (!await CheckCommandLimitsAsync(client, line))
                     {
                         // Too many commands too fast (RateLimits.cs): this one was refused, wait for the next.
                     }
@@ -1445,26 +1442,23 @@ namespace ZypherServer
                     {
                         // Every other command gets exactly one answer.
                         string reply = await HandleChatCommandAsync(username, line);
-                        await SendMessageAsync(client, reply);
+                        await client.SendAsync(reply);
                     }
                 }
             }
             catch (Exception ex)
             {
-                string who = username;
-                if (who == null)
-                    who = "unknown client";
-                Console.WriteLine("[SERVER] Error handling " + who + ": " + ex.Message);
+                Console.WriteLine("[SERVER] Error handling " + client + ": " + ex.Message);
             }
             finally
             {
-                if (username != null)
+                if (client.IsLoggedIn)
                 {
-                    RemoveClient(username, client);
-                    Console.WriteLine("[SERVER] " + username + " disconnected. (" + OnlineCount() + " online)");
+                    RemoveClient(client);
+                    Console.WriteLine("[SERVER] " + client.Username + " disconnected. (" + OnlineCount() + " online)");
                 }
-                CloseSocket(client);
-                RemoveConnection(ip);
+                client.Close();
+                RemoveConnection(client.Ip);
             }
         }
     }

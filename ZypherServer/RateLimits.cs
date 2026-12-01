@@ -56,21 +56,6 @@ namespace ZypherServer
         // Many apps are handled at the same time, so every use of it is inside lock (Attempts).
         private static Dictionary<string, List<DateTime>> Attempts = new Dictionary<string, List<DateTime>>();
 
-        // The IP address of an app (used to count tries per computer/phone).
-        private static string IpOf(Socket socket)
-        {
-            try
-            {
-                IPEndPoint remote = socket.RemoteEndPoint as IPEndPoint;
-                if (remote != null)
-                    return remote.Address.ToString();
-            }
-            catch
-            {
-            }
-            return "unknown";
-        }
-
         // How many tries this key had in the last few minutes. Older tries are thrown away.
         private static int CountRecent(string key, int minutes)
         {
@@ -197,8 +182,9 @@ namespace ZypherServer
         // Checks the limits for one command after login. True = go on and run it.
         // False = refused: commands that expect an answer get "ERR|...", one-way commands are just
         // dropped (an answer nobody waits for would be taken as the answer to the app's next request).
-        private static async Task<bool> CheckCommandLimitsAsync(Socket client, string username, string line)
+        private static async Task<bool> CheckCommandLimitsAsync(ClientSession client, string line)
         {
+            string username = client.Username;
             string command = line;
             int bar = line.IndexOf('|');
             if (bar >= 0)
@@ -229,7 +215,7 @@ namespace ZypherServer
             Console.WriteLine("[LIMIT] " + username + ": " + refused);
             if (!IsOneWayCommand(command))
             {
-                await SendMessageAsync(client, "ERR|" + refused + ". Please wait a moment and try again");
+                await client.SendAsync("ERR|" + refused + ". Please wait a moment and try again");
             }
             else if (command == "MSG" || command == "GIF" || command == "IMG" || command == "IMGONCE")
             {

@@ -319,7 +319,7 @@ namespace ZypherServer
 
         // OPEN|chat : answers "OK|memberCount|timer", then one line per old message, then the votes
         // and who has read what.
-        private static async Task OpenChatAsync(Socket client, string username, string line)
+        private static async Task OpenChatAsync(ClientSession client, string username, string line)
         {
             string[] p = line.Split('|', 3);
             int convId = ChatIdOf(p);
@@ -332,19 +332,14 @@ namespace ZypherServer
                         members = await GetMembersAsync(conn, convId);
                     if (!IsMember(members, username))
                     {
-                        await SendMessageAsync(client, "ERR|Chat not found");
+                        await client.SendAsync("ERR|Chat not found");
                         return;
                     }
 
                     int ttl = await GetTimerAsync(conn, convId);
 
-                    // 1. The last messages (newest 50, then turned back to oldest-first).
-                    List<string> rows = new List<string>();
-                    List<long> pollIds = new List<long>();
-                    List<long> onceIds = new List<long>();          // view-once photos: handled in step 2
-                    List<string> onceSenders = new List<string>();
-                    List<bool> onceCleared = new List<bool>();
-
+                    // 1. The last messages (newest 50, then turned back to oldest-first), as Message objects (Message.cs).
+                    List<Message> messages = new List<Message>();
                     using (MySqlCommand cmd = new MySqlCommand(
                         "SELECT id, sender, content, kind FROM (SELECT id, sender, content, kind FROM chat_messages " +
                         "WHERE conversation_id=@c AND (expires_at IS NULL OR expires_at > @now) ORDER BY id DESC LIMIT @n) t ORDER BY id ASC;", conn))
@@ -355,80 +350,37 @@ namespace ZypherServer
                         using (MySqlDataReader r = await cmd.ExecuteReaderAsync())
                         {
                             while (await r.ReadAsync())
-                            {
-                                long id = r.GetInt64(0);
-                                string sender = r.GetString(1);
-                                string content = r.GetString(2);
-                                string kind = r.GetString(3);
-                                string start = convId + "|" + id + "|" + sender + "|";
-
-                                if (kind == "gif")
-                                {
-                                    rows.Add("HISTGIF|" + start + content);
-                                }
-                                else if (kind == "poll")
-                                {
-                                    rows.Add("HISTPOLL|" + start + content);
-                                    pollIds.Add(id);
-                                }
-                                else if (kind == "once")
-                                {
-                                    rows.Add("ONCEROW|" + id);        // a place holder, filled in step 2
-                                    onceIds.Add(id);
-                                    onceSenders.Add(sender);
-                                    onceCleared.Add(content.Length == 0);
-                                }
-                                else if (kind == "image")
-                                {
-                                    string path = Path.Combine(ImageFolder, Path.GetFileName(content));
-                                    if (File.Exists(path))
-                                    {
-                                        // New photos are encrypted (.enc). Very old ones are plain JPEG files.
-                                        string prefix = "";
-                                        if (path.EndsWith(".enc"))
-                                            prefix = "ENC1:";
-                                        rows.Add("HISTIMG|" + start + prefix + Convert.ToBase64String(File.ReadAllBytes(path)));
-                                    }
-                                    else
-                                    {
-                                        rows.Add("HIST|" + start + "[photo no longer available]");
-                                    }
-                                }
-                                else
-                                {
-                                    rows.Add("HIST|" + start + content);
-                                }
-                            }
+                                messages.Add(new Message(r.GetInt64(0), convId, r.GetString(1), r.GetString(2), r.GetString(3)));
                         }
                     }
 
                     // 2. View-once photos: is each one still waiting to be opened (for me), or already opened?
-                    for (int i = 0; i < onceIds.Count; i++)
+                    //    (After the reader above is closed: one reader at a time per connection.)
+                    List<long> pollIds = new List<long>();
+                    foreach (Message m in messages)
                     {
-                        bool opened = onceCleared[i];
+                        if (m.IsPoll)
+                            pollIds.Add(m.Id);
+                        if (!m.IsViewOnce)
+                            continue;
+
+                        bool opened = m.Content.Length == 0;   // the file is deleted once everybody opened it
                         if (!opened)
                         {
                             string sql;
-                            if (SameName(onceSenders[i], username))
+                            if (SameName(m.Sender, username))
                                 sql = "SELECT COUNT(*) FROM once_views WHERE message_id=@i;";        // my photo: did anybody open it?
                             else
                                 sql = "SELECT COUNT(*) FROM once_views WHERE message_id=@i AND username=@u;";   // did I open it?
 
                             using (MySqlCommand q = new MySqlCommand(sql, conn))
                             {
-                                q.Parameters.AddWithValue("@i", onceIds[i]);
+                                q.Parameters.AddWithValue("@i", m.Id);
                                 q.Parameters.AddWithValue("@u", username);
                                 opened = Convert.ToInt64(await q.ExecuteScalarAsync()) > 0;
                             }
                         }
-
-                        string state = "pending";
-                        if (opened)
-                            state = "opened";
-
-                        int at = rows.IndexOf("ONCEROW|" + onceIds[i]);
-                        if (at >= 0)
-                            rows[at] = "HISTONCE|" + convId + "|" + onceIds[i] + "|" + onceSenders[i] + "|" + state;
+                        m.Opened = opened;
                     }
 
                     // 3. The votes of the polls above, and how far each member has read.
@@ -450,17 +402,17 @@ namespace ZypherServer
                     }
 
                     // 4. Send it all.
-                    await SendMessageAsync(client, "OK|" + members.Count + "|" + ttl);
-                    foreach (string row in rows)
-                        await SendMessageAsync(client, row);
+                    await client.SendAsync("OK|" + members.Count + "|" + ttl);
+                    foreach (Message m in messages)
+                        await client.SendAsync(m.ToHistoryLine(ImageFolder));
                     foreach (string e in extra)
-                        await SendMessageAsync(client, e);
+                        await client.SendAsync(e);
                 }
             }
             catch (Exception ex)
             {
                 Console.WriteLine("[DB] Error in OPEN: " + ex.Message);
-                await SendMessageAsync(client, "ERR|Server error, please try again");
+                await client.SendAsync("ERR|Server error, please try again");
             }
         }
 
