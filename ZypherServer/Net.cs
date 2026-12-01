@@ -84,7 +84,16 @@ namespace ZypherServer
             }
 
             Certificate = X509CertificateLoader.LoadPkcs12FromFile(path, null);
-            Console.WriteLine("[TLS] Certificate fingerprint: " + Certificate.GetCertHashString(HashAlgorithmName.SHA256));
+            // Printed in groups of 8 - the app shows it the same way on the first connection, to compare.
+            string fingerprint = Certificate.GetCertHashString(HashAlgorithmName.SHA256);
+            StringBuilder grouped = new StringBuilder();
+            for (int i = 0; i < fingerprint.Length; i++)
+            {
+                if (i > 0 && i % 8 == 0)
+                    grouped.Append(' ');
+                grouped.Append(fingerprint[i]);
+            }
+            Console.WriteLine("[TLS] Certificate fingerprint: " + grouped.ToString());
         }
 
         // =================== LISTENING ===================

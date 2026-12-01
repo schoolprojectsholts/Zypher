@@ -50,8 +50,14 @@ namespace Zypher
         private Socket socket;
         private SslStream tls;   // the encrypted stream on top of the socket
 
-        // True if the server showed a different certificate than the one we remembered (see CheckServerCertificate).
-        public bool CertificateChanged { get; private set; }
+        // About the server's certificate in the last TLS handshake (set by CheckServerCertificate):
+        private string seenFingerprint;      // the fingerprint the server showed
+        private bool certificateRejected;    // we refused it because it is not the trusted one
+        private bool certificateChanged;     // ...and a DIFFERENT one was trusted before
+
+        // Asks the user whether to trust a server certificate: (fingerprint, changed) -> yes/no.
+        // Set by App.xaml.cs, because only the screens can show a question.
+        public Func<string, bool, Task<bool>> AskToTrustCertificate;
 
         // Only one request at a time: we must know which answer belongs to which request.
         // (A SemaphoreSlim with 1 place works like lock, but it can be used around await.)
@@ -195,26 +201,54 @@ namespace Zypher
 
             Disconnect();
 
-            Socket newSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            await newSocket.ConnectAsync(ServerIp, ServerPort);
+            Socket newSocket = null;
+            SslStream newTls = null;
+            bool askedUser = false;
 
-            // The TLS handshake: the server shows its certificate, CheckServerCertificate decides if we trust it,
-            // and both sides agree on the keys. From here on everything is encrypted.
-            SslStream newTls = new SslStream(new NetworkStream(newSocket, false), false);
-            SslClientAuthenticationOptions options = new SslClientAuthenticationOptions();
-            options.TargetHost = "ZypherServer";
-            options.RemoteCertificateValidationCallback = CheckServerCertificate;
-            try
+            while (true)
             {
-                await newTls.AuthenticateAsClientAsync(options);
-            }
-            catch
-            {
-                newTls.Dispose();
-                newSocket.Close();
-                if (CertificateChanged)
-                    throw new IOException("The server's certificate changed. Somebody may be in the middle.");
-                throw;
+                newSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                await newSocket.ConnectAsync(ServerIp, ServerPort);
+
+                // The TLS handshake: the server shows its certificate, CheckServerCertificate decides if we trust it,
+                // and both sides agree on the keys. From here on everything is encrypted.
+                newTls = new SslStream(new NetworkStream(newSocket, false), false);
+                SslClientAuthenticationOptions options = new SslClientAuthenticationOptions();
+                options.TargetHost = "ZypherServer";
+                options.RemoteCertificateValidationCallback = CheckServerCertificate;
+                seenFingerprint = null;
+                certificateRejected = false;
+                certificateChanged = false;
+                try
+                {
+                    await newTls.AuthenticateAsClientAsync(options);
+                    break;   // connected
+                }
+                catch
+                {
+                    newTls.Dispose();
+                    newSocket.Close();
+
+                    // Any other problem (server down, an old server without TLS...): just report it.
+                    if (!certificateRejected || seenFingerprint == null)
+                        throw;
+
+                    // A certificate we don't trust (yet). The question can't be asked in the middle of the
+                    // handshake, so we stopped it, ask the user now, and if they agree - connect again.
+                    if (askedUser || AskToTrustCertificate == null)
+                        throw new IOException("The server's certificate was not approved.");
+                    askedUser = true;
+
+                    bool trust = await AskToTrustCertificate(seenFingerprint, certificateChanged);
+                    if (!trust)
+                    {
+                        if (certificateChanged)
+                            throw new IOException("The server's certificate changed. Somebody may be in the middle.");
+                        throw new IOException("The server's certificate was not approved.");
+                    }
+                    Preferences.Default.Set(CertificateKey(), seenFingerprint);
+                    // and around the loop again: this time the certificate is trusted
+                }
             }
 
             socket = newSocket;
@@ -223,29 +257,46 @@ namespace Zypher
             Task listening = ListenForMessagesAsync(newSocket, newTls);   // runs in the background
         }
 
-        // "Trust on first use" (like SSH): the first time we connect to a server, we remember the fingerprint
-        // (SHA-256) of its certificate. Every later connection must show the same certificate. If it is
-        // different, somebody may be pretending to be the server (a man in the middle), so we refuse.
+        // "Trust on first use" (like SSH), with the user's approval:
+        // the first time we connect to a server, the user is shown the fingerprint (SHA-256) of its certificate,
+        // compares it with the one printed in the server's console, and approves it. We remember it, and every
+        // later connection must show the same certificate. If it is different, somebody may be pretending
+        // to be the server (a man in the middle), so the user is warned before anything is sent.
         private bool CheckServerCertificate(object sender, X509Certificate certificate, X509Chain chain, SslPolicyErrors errors)
         {
             if (certificate == null)
                 return false;
 
             string fingerprint = certificate.GetCertHashString(HashAlgorithmName.SHA256);
-            string key = "zypher_server_cert_" + ServerIp;
-            string saved = Preferences.Default.Get(key, "");
+            string saved = Preferences.Default.Get(CertificateKey(), "");
+            seenFingerprint = fingerprint;
 
-            if (saved == "")
-            {
-                Preferences.Default.Set(key, fingerprint);   // the first time: remember it
-                return true;
-            }
             if (saved == fingerprint)
                 return true;
 
-            System.Diagnostics.Debug.WriteLine("[ChatClient] The server's certificate changed!");
-            CertificateChanged = true;
+            // Not trusted (yet): EnsureConnectedAsync will ask the user.
+            certificateRejected = true;
+            certificateChanged = saved != "";
             return false;
+        }
+
+        // Where the trusted fingerprint of this server address is saved.
+        private string CertificateKey()
+        {
+            return "zypher_server_cert_" + ServerIp;
+        }
+
+        // A fingerprint in groups of 8 characters (easier to compare by eye), the same way the server prints it.
+        public static string GroupFingerprint(string fingerprint)
+        {
+            StringBuilder grouped = new StringBuilder();
+            for (int i = 0; i < fingerprint.Length; i++)
+            {
+                if (i > 0 && i % 8 == 0)
+                    grouped.Append(' ');
+                grouped.Append(fingerprint[i]);
+            }
+            return grouped.ToString();
         }
 
         // Sends one message: the length and the text together.
