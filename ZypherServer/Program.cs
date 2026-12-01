@@ -136,7 +136,20 @@ namespace ZypherServer
             while (true)
             {
                 // Accept waits for the next app and gives back a new socket just for that app.
-                Socket client = await listener.AcceptAsync();
+                Socket client;
+                try
+                {
+                    client = await listener.AcceptAsync();
+                }
+                catch (Exception ex)
+                {
+                    // One bad connection attempt must not stop the whole server: wait a moment and go on.
+                    Console.WriteLine("[SERVER] Accept failed: " + ex.Message);
+                    await Task.Delay(500);
+                    continue;
+                }
+
+                PrepareSocket(client);                        // send timeout + keep-alive (Net.cs)
                 Task handler = HandleClientAsync(client);   // each app is handled in the background
             }
         }

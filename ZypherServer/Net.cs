@@ -29,6 +29,8 @@ namespace ZypherServer
     //   - once a message has started, all of it must arrive within a time limit
     //     (stops "slow" attacks that send one byte at a time to keep the server busy)
     //   - at most MaxConnections apps at once, and at most MaxConnectionsPerIp from one IP address
+    //   - sending to an app that stopped reading gives up after SendTimeoutMs, and that app is
+    //     disconnected (otherwise it could block messages to everybody else in a group)
     internal partial class Program
     {
         private const int MaxMessageBytes = 8000000;       // after login (a photo is well below this)
@@ -39,6 +41,7 @@ namespace ZypherServer
         private const int MessageSecondsAfterLogin = 120;  // a big photo on a slow phone network
         private const int MaxConnections = 500;
         private const int MaxConnectionsPerIp = 20;
+        private const int SendTimeoutMs = 20000;           // 20 seconds (enough for a big photo)
 
         // How many connections are open right now, in total and from every IP address.
         // Every use is inside lock (ConnectionsPerIp).
@@ -93,6 +96,23 @@ namespace ZypherServer
             listener.Bind(new IPEndPoint(IPAddress.Any, port));
             listener.Listen(100);   // up to 100 apps may wait in line to be accepted
             return listener;
+        }
+
+        // Settings for every new socket:
+        //   SendTimeout - a send that can't finish in time throws an error instead of waiting forever.
+        //   KeepAlive   - the system checks now and then that the other side is still there,
+        //                 so a phone that vanished (no "goodbye") is noticed and cleaned up.
+        private static void PrepareSocket(Socket socket)
+        {
+            try
+            {
+                socket.SendTimeout = SendTimeoutMs;
+                socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[SERVER] Could not set the socket options: " + ex.Message);
+            }
         }
 
         // Counts a new connection. Returns false (and counts nothing) if there are already too many.
@@ -272,10 +292,21 @@ namespace ZypherServer
             Array.Copy(length, 0, packet, 0, 4);
             Array.Copy(text, 0, packet, 4, text.Length);
 
-            lock (socket)
+            try
             {
-                stream.Write(packet, 0, packet.Length);   // SslStream encrypts the bytes before they go out
-                stream.Flush();
+                lock (socket)
+                {
+                    stream.Write(packet, 0, packet.Length);   // SslStream encrypts the bytes before they go out
+                    stream.Flush();
+                }
+            }
+            catch
+            {
+                // The send failed or took longer than SendTimeoutMs: this app is stuck or gone.
+                // After a failed write the TLS stream can't be used any more, so close the connection
+                // (its HandleClientAsync then cleans up), and let the caller know it failed.
+                CloseSocket(socket);
+                throw;
             }
             return Task.CompletedTask;
         }

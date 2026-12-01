@@ -242,69 +242,82 @@ namespace ZypherServer
         // A user who already has a key is never overwritten (INSERT IGNORE).
         private static async Task<string> SetChatKeysAsync(string username, int convId, string data)
         {
+            // The members who got a key now - SaveChatKeysAsync fills this list.
+            List<string> told = new List<string>();
+            string reply;
+
             await KeyLock.WaitAsync();
             try
             {
-                using (MySqlConnection conn = await OpenAsync())
-                {
-                    List<string> members = await GetMembersAsync(conn, convId);
-                    if (!IsMember(members, username))
-                        return "ERR|Chat not found";
-
-                    List<string> have = await UsersWithKeyAsync(conn, convId);
-                    bool chatHasNoKeys = have.Count == 0;
-                    bool iHaveKey = IsMember(have, username);
-                    if (!chatHasNoKeys && !iHaveKey)
-                        return "ERR|You do not have this chat's key";
-
-                    string myPub = await GetPublicKeyAsync(conn, username);
-                    if (string.IsNullOrEmpty(myPub))
-                        return "ERR|Publish your key first";
-
-                    List<string> told = new List<string>();
-                    string[] items = data.Split(',', StringSplitOptions.RemoveEmptyEntries);
-                    foreach (string item in items)
-                    {
-                        // Each item is  user:wrappedKey
-                        string[] pair = item.Split(':', 2);
-                        if (pair.Length != 2)
-                            continue;
-                        string user = pair[0].Trim();
-                        string wrapped = pair[1].Trim();
-
-                        // The user must be a member of the chat (we take the name as it is written in the members list).
-                        string member = null;
-                        foreach (string m in members)
-                        {
-                            if (SameName(m, user))
-                                member = m;
-                        }
-                        if (member == null || !LooksLikeBase64(wrapped, 400))
-                            continue;
-
-                        using (MySqlCommand ins = new MySqlCommand(
-                            "INSERT IGNORE INTO chat_keys (conversation_id, username, wrapped_by, wrapper_pub, wrapped_key) " +
-                            "VALUES (@c,@u,@w,@p,@k);", conn))
-                        {
-                            ins.Parameters.AddWithValue("@c", convId);
-                            ins.Parameters.AddWithValue("@u", member);
-                            ins.Parameters.AddWithValue("@w", username);
-                            ins.Parameters.AddWithValue("@p", myPub);
-                            ins.Parameters.AddWithValue("@k", wrapped);
-                            int added = await ins.ExecuteNonQueryAsync();
-                            if (added > 0 && !SameName(member, username))
-                                told.Add(member);
-                        }
-                    }
-
-                    foreach (string m in told)
-                        await NotifyAsync(m, "KEYS|" + convId);
-                    return "OK";
-                }
+                reply = await SaveChatKeysAsync(username, convId, data, told);
             }
             finally
             {
                 KeyLock.Release();   // always give the place back, even after an error
+            }
+
+            // Tell them only AFTER the lock is released: sending to an app can be slow (a phone on a
+            // bad network), and nobody else should have to wait for that before saving their keys.
+            foreach (string m in told)
+                await NotifyAsync(m, "KEYS|" + convId);
+            return reply;
+        }
+
+        // The work of SETKEYS. Runs while holding KeyLock, so it only talks to the database.
+        private static async Task<string> SaveChatKeysAsync(string username, int convId, string data, List<string> told)
+        {
+            using (MySqlConnection conn = await OpenAsync())
+            {
+                List<string> members = await GetMembersAsync(conn, convId);
+                if (!IsMember(members, username))
+                    return "ERR|Chat not found";
+
+                List<string> have = await UsersWithKeyAsync(conn, convId);
+                bool chatHasNoKeys = have.Count == 0;
+                bool iHaveKey = IsMember(have, username);
+                if (!chatHasNoKeys && !iHaveKey)
+                    return "ERR|You do not have this chat's key";
+
+                string myPub = await GetPublicKeyAsync(conn, username);
+                if (string.IsNullOrEmpty(myPub))
+                    return "ERR|Publish your key first";
+
+                string[] items = data.Split(',', StringSplitOptions.RemoveEmptyEntries);
+                foreach (string item in items)
+                {
+                    // Each item is  user:wrappedKey
+                    string[] pair = item.Split(':', 2);
+                    if (pair.Length != 2)
+                        continue;
+                    string user = pair[0].Trim();
+                    string wrapped = pair[1].Trim();
+
+                    // The user must be a member of the chat (we take the name as it is written in the members list).
+                    string member = null;
+                    foreach (string m in members)
+                    {
+                        if (SameName(m, user))
+                            member = m;
+                    }
+                    if (member == null || !LooksLikeBase64(wrapped, 400))
+                        continue;
+
+                    using (MySqlCommand ins = new MySqlCommand(
+                        "INSERT IGNORE INTO chat_keys (conversation_id, username, wrapped_by, wrapper_pub, wrapped_key) " +
+                        "VALUES (@c,@u,@w,@p,@k);", conn))
+                    {
+                        ins.Parameters.AddWithValue("@c", convId);
+                        ins.Parameters.AddWithValue("@u", member);
+                        ins.Parameters.AddWithValue("@w", username);
+                        ins.Parameters.AddWithValue("@p", myPub);
+                        ins.Parameters.AddWithValue("@k", wrapped);
+                        int added = await ins.ExecuteNonQueryAsync();
+                        if (added > 0 && !SameName(member, username))
+                            told.Add(member);
+                    }
+                }
+
+                return "OK";
             }
         }
     }
