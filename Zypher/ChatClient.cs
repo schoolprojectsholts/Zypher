@@ -418,7 +418,7 @@ namespace Zypher
         {
             "MSG|", "HIST|", "SYS|", "NEW|", "IMG|", "HISTIMG|", "GIF|", "HISTGIF|",
             "TYP|", "SEEN|", "DEL|", "GONE|", "GUPD|", "KEYS|", "ONCE|", "HISTONCE|",
-            "VIEWED|", "TTL|", "DRAW|", "RMD|", "POLL|", "HISTPOLL|", "PVOTE|"
+            "VIEWED|", "TTL|", "DRAW|", "RMD|", "POLL|", "HISTPOLL|", "PVOTE|", "SENDERR|"
         };
 
         private static bool IsChatLine(string message)

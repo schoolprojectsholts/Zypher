@@ -229,7 +229,17 @@ namespace ZypherServer
 
             Console.WriteLine("[LIMIT] " + username + ": " + refused);
             if (!IsOneWayCommand(command))
+            {
                 await SendMessageAsync(client, "ERR|" + refused + ". Please wait a moment and try again");
+            }
+            else if (command == "MSG" || command == "GIF" || command == "IMG" || command == "IMGONCE")
+            {
+                // A message the user will look for: tell them it was not sent (SENDERR is a chat line, safe to send).
+                string[] p = line.Split('|', 3);
+                int convId;
+                if (p.Length >= 2 && int.TryParse(p[1], out convId))
+                    await SendFailedAsync(username, convId, "Too many messages too fast. Please wait a moment");
+            }
             return false;
         }
 

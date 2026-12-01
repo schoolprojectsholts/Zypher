@@ -137,6 +137,14 @@ namespace ZypherServer
 
         // =================== SENDING MESSAGES ===================
 
+        // Tells only the sender that their message was NOT saved or sent:  SENDERR|chat|reason
+        // For the app it is a "chat line" (like MSG), not the answer to a request, so it can come any time.
+        private static async Task SendFailedAsync(string username, int convId, string reason)
+        {
+            Console.WriteLine("[" + username + " -> chat " + convId + "] NOT sent: " + reason);
+            await NotifyAsync(username, "SENDERR|" + convId + "|" + reason);
+        }
+
         // MSG|chat|ENC1:...
         private static async Task SendTextAsync(string username, string line)
         {
@@ -148,28 +156,88 @@ namespace ZypherServer
             // Messages arrive already encrypted by the sender's app ("ENC1:..."). The server cannot read them.
             string text = p[2];
             if (!text.StartsWith("ENC1:") || text.Length > 24000)
+            {
+                await SendFailedAsync(username, convId, "The message is not encrypted or is too long");
                 return;
+            }
 
+            List<string> members = null;
+            bool isMember = false;
+            long id = 0;
             try
             {
                 using (MySqlConnection conn = await OpenAsync())
                 {
-                    List<string> members = await GetMembersAsync(conn, convId);
-                    if (!IsMember(members, username))
-                        return;
-
-                    long id = await InsertMessageAsync(conn, convId, username, text, "text");
-                    Console.WriteLine("[" + username + " -> chat " + convId + "] encrypted message (" + text.Length + " chars)");
-                    await BroadcastAsync(members, "MSG|" + convId + "|" + id + "|" + username + "|" + text);
+                    members = await GetMembersAsync(conn, convId);
+                    isMember = IsMember(members, username);
+                    if (isMember)
+                        id = await InsertMessageAsync(conn, convId, username, text, "text");
                 }
             }
             catch (Exception ex)
             {
                 Console.WriteLine("[DB] Failed to save message from " + username + ": " + ex.Message);
+                await SendFailedAsync(username, convId, "The server could not save it");
+                return;
             }
+
+            if (!isMember)
+            {
+                await SendFailedAsync(username, convId, "You are not in this chat");
+                return;
+            }
+
+            // Sent AFTER the database connection is closed: sending to many apps can take a while.
+            Console.WriteLine("[" + username + " -> chat " + convId + "] encrypted message (" + text.Length + " chars)");
+            await BroadcastAsync(members, "MSG|" + convId + "|" + id + "|" + username + "|" + text);
         }
 
-        // IMG|chat|ENC1:base64   (the photo is saved as a file, the table keeps only its name)
+        // Saves an encrypted photo as a file (the table keeps only its name). kind = "image" or "once".
+        // Returns the members (null = failed, and the sender was already told why) and the new message id.
+        private static async Task<List<string>> SavePhotoAsync(string username, int convId, string data, string kind, long[] newId)
+        {
+            byte[] bytes = ReadEncryptedPhoto(data);
+            if (bytes == null)
+            {
+                await SendFailedAsync(username, convId, "The photo is not encrypted or is too big");
+                return null;
+            }
+
+            List<string> members = null;
+            bool isMember = false;
+            try
+            {
+                using (MySqlConnection conn = await OpenAsync())
+                {
+                    members = await GetMembersAsync(conn, convId);
+                    isMember = IsMember(members, username);
+                    if (isMember)
+                    {
+                        // The scrambled bytes are saved as they are (.enc). Only the apps can unlock them.
+                        Directory.CreateDirectory(ImageFolder);
+                        string fileName = Guid.NewGuid().ToString("N") + ".enc";
+                        await File.WriteAllBytesAsync(Path.Combine(ImageFolder, fileName), bytes);
+                        newId[0] = await InsertMessageAsync(conn, convId, username, fileName, kind);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[DB] Failed to save photo from " + username + ": " + ex.Message);
+                await SendFailedAsync(username, convId, "The server could not save the photo");
+                return null;
+            }
+
+            if (!isMember)
+            {
+                await SendFailedAsync(username, convId, "You are not in this chat");
+                return null;
+            }
+            Console.WriteLine("[" + username + " -> chat " + convId + "] " + kind + " photo (" + (bytes.Length / 1024) + " KB)");
+            return members;
+        }
+
+        // IMG|chat|ENC1:base64
         private static async Task SendImageMessageAsync(string username, string line)
         {
             string[] p = line.Split('|', 3);
@@ -177,32 +245,12 @@ namespace ZypherServer
             if (convId == -1 || p.Length < 3)
                 return;
 
-            byte[] bytes = ReadEncryptedPhoto(p[2]);
-            if (bytes == null)
+            long[] newId = new long[1];   // an array, so SavePhotoAsync can fill it in (async methods can't use "out")
+            List<string> members = await SavePhotoAsync(username, convId, p[2], "image", newId);
+            if (members == null)
                 return;
 
-            try
-            {
-                using (MySqlConnection conn = await OpenAsync())
-                {
-                    List<string> members = await GetMembersAsync(conn, convId);
-                    if (!IsMember(members, username))
-                        return;
-
-                    // The scrambled bytes are saved as they are (.enc). Only the apps can unlock them.
-                    Directory.CreateDirectory(ImageFolder);
-                    string fileName = Guid.NewGuid().ToString("N") + ".enc";
-                    await File.WriteAllBytesAsync(Path.Combine(ImageFolder, fileName), bytes);
-
-                    long id = await InsertMessageAsync(conn, convId, username, fileName, "image");
-                    Console.WriteLine("[" + username + " -> chat " + convId + "] photo (" + (bytes.Length / 1024) + " KB)");
-                    await BroadcastAsync(members, "IMG|" + convId + "|" + id + "|" + username + "|" + p[2]);
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine("[DB] Failed to save photo from " + username + ": " + ex.Message);
-            }
+            await BroadcastAsync(members, "IMG|" + convId + "|" + newId[0] + "|" + username + "|" + p[2]);
         }
 
         // IMGONCE|chat|ENC1:base64 : a photo that each receiver can open only once.
@@ -213,33 +261,13 @@ namespace ZypherServer
             if (convId == -1 || p.Length < 3)
                 return;
 
-            byte[] bytes = ReadEncryptedPhoto(p[2]);
-            if (bytes == null)
+            long[] newId = new long[1];
+            List<string> members = await SavePhotoAsync(username, convId, p[2], "once", newId);
+            if (members == null)
                 return;
 
-            try
-            {
-                using (MySqlConnection conn = await OpenAsync())
-                {
-                    List<string> members = await GetMembersAsync(conn, convId);
-                    if (!IsMember(members, username))
-                        return;
-
-                    Directory.CreateDirectory(ImageFolder);
-                    string fileName = Guid.NewGuid().ToString("N") + ".enc";
-                    await File.WriteAllBytesAsync(Path.Combine(ImageFolder, fileName), bytes);
-
-                    long id = await InsertMessageAsync(conn, convId, username, fileName, "once");
-                    Console.WriteLine("[" + username + " -> chat " + convId + "] view-once photo (" + (bytes.Length / 1024) + " KB)");
-
-                    // The photo itself is NOT sent now. A receiver asks for it when they tap it (VIEWONCE).
-                    await BroadcastAsync(members, "ONCE|" + convId + "|" + id + "|" + username + "|pending");
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine("[DB] Failed to save view-once photo from " + username + ": " + ex.Message);
-            }
+            // The photo itself is NOT sent now. A receiver asks for it when they tap it (VIEWONCE).
+            await BroadcastAsync(members, "ONCE|" + convId + "|" + newId[0] + "|" + username + "|pending");
         }
 
         // GIF|chat|ENC1:...   (the GIPHY link is encrypted too; the receiving app checks it)
@@ -252,25 +280,39 @@ namespace ZypherServer
 
             string gifUrl = p[2].Trim();
             if (!gifUrl.StartsWith("ENC1:") || gifUrl.Length > 2000)
+            {
+                await SendFailedAsync(username, convId, "The GIF is not encrypted or is too long");
                 return;
+            }
 
+            List<string> members = null;
+            bool isMember = false;
+            long id = 0;
             try
             {
                 using (MySqlConnection conn = await OpenAsync())
                 {
-                    List<string> members = await GetMembersAsync(conn, convId);
-                    if (!IsMember(members, username))
-                        return;
-
-                    long id = await InsertMessageAsync(conn, convId, username, gifUrl, "gif");
-                    Console.WriteLine("[" + username + " -> chat " + convId + "] GIF");
-                    await BroadcastAsync(members, "GIF|" + convId + "|" + id + "|" + username + "|" + gifUrl);
+                    members = await GetMembersAsync(conn, convId);
+                    isMember = IsMember(members, username);
+                    if (isMember)
+                        id = await InsertMessageAsync(conn, convId, username, gifUrl, "gif");
                 }
             }
             catch (Exception ex)
             {
                 Console.WriteLine("[DB] Failed to save GIF from " + username + ": " + ex.Message);
+                await SendFailedAsync(username, convId, "The server could not save the GIF");
+                return;
             }
+
+            if (!isMember)
+            {
+                await SendFailedAsync(username, convId, "You are not in this chat");
+                return;
+            }
+
+            Console.WriteLine("[" + username + " -> chat " + convId + "] GIF");
+            await BroadcastAsync(members, "GIF|" + convId + "|" + id + "|" + username + "|" + gifUrl);
         }
 
         // =================== OPENING A CHAT ===================

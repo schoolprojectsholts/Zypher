@@ -982,6 +982,16 @@ namespace Zypher
                 OnPhotoLine(line.Split('|', 5), line.StartsWith("IMG|"));
             else if (line.StartsWith("GIF|") || line.StartsWith("HISTGIF|"))
                 OnGifLine(line.Split('|', 5), line.StartsWith("GIF|"));
+            else if (line.StartsWith("SENDERR|"))
+                OnSendErrorLine(line.Split('|', 3));
+        }
+
+        // SENDERR|chat|reason : the server did NOT save or send something I sent in this chat.
+        private void OnSendErrorLine(string[] f)
+        {
+            if (!IsThisChat(f, 3))
+                return;
+            AddItem(new SystemMessage("⚠ Not sent: " + f[2]));
         }
 
         // Is this line about this chat? (parts[1] is the chat number)
@@ -1501,15 +1511,15 @@ namespace Zypher
         }
 
         // The message appears when the server sends it back (so it already has its number).
+        private bool sendingText;   // true while a message is on its way (so a double click doesn't send it twice)
+
         private async void OnSendClicked(object sender, EventArgs e)
         {
             string text = Input.TextOf(MessageEntry);
-            if (text == "")
+            if (text == "" || sendingText)
                 return;
 
-            MessageEntry.Text = "";
-            MessageEntry.Focus();
-
+            sendingText = true;
             try
             {
                 if (Encoding.UTF8.GetByteCount(text) > 15000)
@@ -1529,11 +1539,21 @@ namespace Zypher
                     LocalNet.SendChat(conversationId, secret);   // the server is down: straight to the people nearby
                 else
                     await UserSession.Connection.SendChatAsync(conversationId, secret);
+
+                // It went out: only now the box is emptied. If sending failed, the text stays,
+                // so the user can press Send again instead of typing it all again.
+                if (Input.TextOf(MessageEntry) == text)
+                    MessageEntry.Text = "";
+                MessageEntry.Focus();
             }
             catch (Exception ex)
             {
-                AddItem(new SystemMessage("Message not sent. Check your connection."));
+                AddItem(new SystemMessage("Message not sent. Check your connection and press Send again."));
                 System.Diagnostics.Debug.WriteLine(ex);
+            }
+            finally
+            {
+                sendingText = false;
             }
         }
 
