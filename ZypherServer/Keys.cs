@@ -16,6 +16,8 @@ namespace ZypherServer
     // Commands (all need a login):
     //   SETPUBKEY|base64                         -> OK
     //   PUBKEYS|user1,user2                      -> PUBKEYS|user<TAB>publicKey  (one per line)
+    //   CONTACTKEYS                              -> PUBKEYS|user<TAB>publicKey  of everyone I share a chat with
+    //                                               (the app keeps them to check nearby apps in LAN mode, LocalNet.cs)
     //   GETKEY|chat                              -> WRAPPED|wrappedBy<TAB>wrapperPublicKey<TAB>wrappedKey   or   NOKEY
     //   KEYINFO|chat                             -> KEYINFO|user<TAB>publicKey<TAB>hasKey(0/1)  (one per line)
     //   SETKEYS|chat|user:wrapped,user:wrapped   -> OK   (the members who got a key are told: KEYS|chat)
@@ -72,6 +74,8 @@ namespace ZypherServer
                 return await SetPublicKeyAsync(username, Arg(p, 1));
             if (command == "PUBKEYS")
                 return await GetPublicKeysAsync(Arg(p, 1));
+            if (command == "CONTACTKEYS")
+                return await GetContactKeysAsync(username);
 
             // The other commands are about one chat.
             int convId;
@@ -164,6 +168,28 @@ namespace ZypherServer
                                 rows.Add(r.GetString(0) + "\t" + r.GetString(1));
                         }
                     }
+                }
+            }
+            return "PUBKEYS|" + string.Join("\n", rows);
+        }
+
+        // CONTACTKEYS -> the public keys of everyone who is in at least one chat with me.
+        private static async Task<string> GetContactKeysAsync(string username)
+        {
+            List<string> rows = new List<string>();
+            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlCommand cmd = new MySqlCommand(
+                "SELECT DISTINCT a.username, a.public_key " +
+                "FROM conversation_members me " +
+                "JOIN conversation_members other ON other.conversation_id = me.conversation_id " +
+                "JOIN accounts a ON a.username = other.username " +
+                "WHERE me.username = @u AND other.username <> @u AND a.public_key IS NOT NULL;", conn))
+            {
+                cmd.Parameters.AddWithValue("@u", username);
+                using (MySqlDataReader r = await cmd.ExecuteReaderAsync())
+                {
+                    while (await r.ReadAsync())
+                        rows.Add(r.GetString(0) + "\t" + r.GetString(1));
                 }
             }
             return "PUBKEYS|" + string.Join("\n", rows);

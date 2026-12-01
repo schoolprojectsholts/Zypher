@@ -770,6 +770,7 @@ namespace ZypherServer
                     // Encryption keys (Keys.cs)
                     case "SETPUBKEY":
                     case "PUBKEYS":
+                    case "CONTACTKEYS":
                     case "GETKEY":
                     case "KEYINFO":
                     case "SETKEYS":

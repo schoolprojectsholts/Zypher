@@ -168,6 +168,32 @@ namespace Zypher
             }
         }
 
+        // For local network mode (LocalNet.cs): a key that only I and 'otherUser' can make,
+        // from my private key and their public key (ECDH). null if my key pair isn't ready or theirs is broken.
+        // Nearby apps use it to PROVE who they are, without the server.
+        public static byte[] PeerKey(string otherUser, string otherPublicKey)
+        {
+            if (!Ready())
+                return null;
+            try
+            {
+                // Both sides must use the same text, so the two names go in ABC order.
+                string me = UserSession.Username.ToLowerInvariant();
+                string other = otherUser.ToLowerInvariant();
+                string info;
+                if (string.CompareOrdinal(me, other) < 0)
+                    info = "zypher-p2p|" + me + "|" + other;
+                else
+                    info = "zypher-p2p|" + other + "|" + me;
+                return SharedKey(Convert.FromBase64String(otherPublicKey), info);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+                return null;
+            }
+        }
+
         // Extra text mixed into the locking, so a locked copy only works for this chat and these two people.
         private static string WrapInfo(int conv, string wrapper, string recipient)
         {
