@@ -38,7 +38,7 @@ namespace ZypherServer
 
         private static string TokenHash(string token)
         {
-            return Sha256Hex(token).ToLowerInvariant();
+            return AccountService.Sha256Hex(token).ToLowerInvariant();
         }
 
         // Makes a new random token for this user, saves its hash and returns the token itself.
@@ -127,7 +127,7 @@ namespace ZypherServer
         // After a password reset: deletes ALL the user's session tokens (no device can come back
         // with RESUME) and closes the connection the user has open right now, if any.
         // The app then sees "Please log in again" and must log in with the new password.
-        private static async Task EndAllSessionsAsync(MySqlConnection conn, string username)
+        internal static async Task EndAllSessionsAsync(MySqlConnection conn, string username)
         {
             using (MySqlCommand del = new MySqlCommand("DELETE FROM sessions WHERE username=@u;", conn))
             {

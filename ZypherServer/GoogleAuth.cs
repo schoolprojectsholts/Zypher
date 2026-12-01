@@ -214,7 +214,7 @@ namespace ZypherServer
             // A random password nobody knows. The user can still set one later with "Forgot password".
             string randomHash = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
             string hash, salt;
-            HashPassword(randomHash, out hash, out salt);
+            AccountService.HashPassword(randomHash, out hash, out salt);
 
             using (MySqlCommand ins = new MySqlCommand(
                 "INSERT INTO accounts (username, email, password_hash, salt, verified, created_at, google_sub) " +

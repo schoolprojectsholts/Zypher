@@ -47,8 +47,6 @@ namespace ZypherServer
         private static string GiphyApiKey = Secret("GiphyApiKey");    // empty = GIF search is off
 
 
-        private const int CodeMinutes = 10;      // how long a code stays valid
-        private const int MaxCodeTries = 5;      // wrong guesses allowed per code
         private const int HistoryCount = 50;     // messages loaded when a chat is opened
 
         // Where photos are saved, and the biggest sizes allowed.
@@ -57,10 +55,10 @@ namespace ZypherServer
         private const int MaxImageBytes = 3000000;
         private const int MaxAvatarBytes = 300000;
 
-        // Rules for what the apps send.
-        private static Regex UsernameRegex = new Regex(@"^[A-Za-z0-9_]{3,20}$");
-        private static Regex EmailRegex = new Regex(@"^[^@\s|]+@[^@\s|]+\.[^@\s|]+$");
-        private static Regex HashRegex = new Regex(@"^[A-Fa-f0-9]{64}$");       // SHA-256 in hex
+        // Rules for what the apps send (internal: AccountService.cs uses them too).
+        internal static Regex UsernameRegex = new Regex(@"^[A-Za-z0-9_]{3,20}$");
+        internal static Regex EmailRegex = new Regex(@"^[^@\s|]+@[^@\s|]+\.[^@\s|]+$");
+        internal static Regex HashRegex = new Regex(@"^[A-Fa-f0-9]{64}$");       // SHA-256 in hex
         private static Regex GroupNameRegex = new Regex(@"^[^|\t\r\n]{1,30}$");
 
         // ========================================================
@@ -255,116 +253,12 @@ namespace ZypherServer
             return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
         }
 
-        // =================== PASSWORDS & CODES ===================
-
-        // The app sends a SHA-256 of the password. We hash it AGAIN with a random salt (PBKDF2) before storing it.
-        private static void HashPassword(string clientHash, out string hash, out string salt)
-        {
-            byte[] saltBytes = RandomNumberGenerator.GetBytes(16);
-            byte[] hashBytes = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(clientHash.ToLowerInvariant()),
-                saltBytes, 100000, HashAlgorithmName.SHA256, 32);
-            hash = Convert.ToBase64String(hashBytes);
-            salt = Convert.ToBase64String(saltBytes);
-        }
-
-        private static bool PasswordMatches(string clientHash, string storedHash, string storedSalt)
-        {
-            byte[] salt = Convert.FromBase64String(storedSalt);
-            byte[] expected = Convert.FromBase64String(storedHash);
-            byte[] actual = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(clientHash.ToLowerInvariant()),
-                salt, 100000, HashAlgorithmName.SHA256, 32);
-            // FixedTimeEquals takes the same time whether the first byte is wrong or the last one.
-            return CryptographicOperations.FixedTimeEquals(expected, actual);
-        }
-
-        private static string Sha256Hex(string text)
-        {
-            byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(text));
-            return Convert.ToHexString(hash);
-        }
-
-        // Creates a 6-digit code for the account, stores its hash, and returns the code.
-        private static async Task<string> CreateCodeAsync(MySqlConnection conn, int accountId, string purpose)
-        {
-            string code = RandomNumberGenerator.GetInt32(100000, 1000000).ToString();
-
-            using (MySqlCommand del = new MySqlCommand(
-                "DELETE FROM verification_codes WHERE account_id=@a AND purpose=@p;", conn))
-            {
-                del.Parameters.AddWithValue("@a", accountId);
-                del.Parameters.AddWithValue("@p", purpose);
-                await del.ExecuteNonQueryAsync();
-            }
-
-            using (MySqlCommand ins = new MySqlCommand(
-                "INSERT INTO verification_codes (account_id, purpose, code_hash, expires_at) VALUES (@a,@p,@h,@e);", conn))
-            {
-                ins.Parameters.AddWithValue("@a", accountId);
-                ins.Parameters.AddWithValue("@p", purpose);
-                ins.Parameters.AddWithValue("@h", Sha256Hex(code));
-                ins.Parameters.AddWithValue("@e", DateTime.UtcNow.AddMinutes(CodeMinutes));
-                await ins.ExecuteNonQueryAsync();
-            }
-            return code;
-        }
-
-        // True (and the code is used up) if the code is right, not expired, and not over the try limit.
-        private static async Task<bool> CheckCodeAsync(MySqlConnection conn, int accountId, string purpose, string code)
-        {
-            int codeId;
-            string codeHash;
-            DateTime expires;
-            int attempts;
-
-            using (MySqlCommand sel = new MySqlCommand(
-                "SELECT id, code_hash, expires_at, attempts FROM verification_codes WHERE account_id=@a AND purpose=@p;", conn))
-            {
-                sel.Parameters.AddWithValue("@a", accountId);
-                sel.Parameters.AddWithValue("@p", purpose);
-                using (MySqlDataReader r = await sel.ExecuteReaderAsync())
-                {
-                    if (!await r.ReadAsync())
-                        return false;
-                    codeId = r.GetInt32(0);
-                    codeHash = r.GetString(1);
-                    expires = r.GetDateTime(2);
-                    attempts = r.GetInt32(3);
-                }
-            }
-
-            if (DateTime.UtcNow > expires || attempts >= MaxCodeTries)
-            {
-                await DeleteCodeAsync(conn, codeId);
-                return false;
-            }
-
-            if (codeHash == Sha256Hex(code))
-            {
-                await DeleteCodeAsync(conn, codeId);
-                return true;
-            }
-
-            // Wrong code: count the try.
-            using (MySqlCommand upd = new MySqlCommand("UPDATE verification_codes SET attempts = attempts + 1 WHERE id=@i;", conn))
-            {
-                upd.Parameters.AddWithValue("@i", codeId);
-                await upd.ExecuteNonQueryAsync();
-            }
-            return false;
-        }
-
-        private static async Task DeleteCodeAsync(MySqlConnection conn, int codeId)
-        {
-            using (MySqlCommand del = new MySqlCommand("DELETE FROM verification_codes WHERE id=@i;", conn))
-            {
-                del.Parameters.AddWithValue("@i", codeId);
-                await del.ExecuteNonQueryAsync();
-            }
-        }
+        // =================== EMAIL CODES ===================
+        // (Passwords and the codes themselves are in AccountService.cs.)
 
         // Sends the code by email (any CodeEmail: a SignUpEmail or a PasswordResetEmail, see Mailer.cs).
         // If email isn't set up, the code is printed in the console instead.
-        private static async Task<bool> SendCodeAsync(CodeEmail mail)
+        internal static async Task<bool> SendCodeAsync(CodeEmail mail)
         {
             if (SmtpUser == "")
             {
@@ -398,8 +292,9 @@ namespace ZypherServer
             return clean.ToString();
         }
 
-        // =================== ACCOUNTS ===================
+        // =================== ACCOUNT COMMANDS ===================
         // These are the only commands allowed before logging in.
+        // The work itself is in AccountService.cs; this method only chooses which one to run.
 
         // (Before this runs, HandleAuthAsync in RateLimits.cs checks that the app isn't trying too often.)
         private static async Task<AuthResult> RunAuthCommandAsync(string[] p)
@@ -410,15 +305,15 @@ namespace ZypherServer
                 switch (cmd)
                 {
                     case "REGISTER":
-                        return new AuthResult(await RegisterAsync(Arg(p, 1), Arg(p, 2).ToLowerInvariant(), Arg(p, 3)), null);
+                        return new AuthResult(await AccountService.RegisterAsync(Arg(p, 1), Arg(p, 2).ToLowerInvariant(), Arg(p, 3)), null);
                     case "VERIFY":
-                        return new AuthResult(await VerifyAsync(Arg(p, 1), Arg(p, 2)), null);
+                        return new AuthResult(await AccountService.VerifyAsync(Arg(p, 1), Arg(p, 2)), null);
                     case "LOGIN":
-                        return await LoginAsync(Arg(p, 1), Arg(p, 2));
+                        return await AccountService.LoginAsync(Arg(p, 1), Arg(p, 2));
                     case "FORGOT":
-                        return new AuthResult(await ForgotAsync(Arg(p, 1)), null);
+                        return new AuthResult(await AccountService.ForgotAsync(Arg(p, 1)), null);
                     case "RESET":
-                        return new AuthResult(await ResetAsync(Arg(p, 1), Arg(p, 2), Arg(p, 3)), null);
+                        return new AuthResult(await AccountService.ResetAsync(Arg(p, 1), Arg(p, 2), Arg(p, 3)), null);
                     case "GOOGLEID":
                         return new AuthResult(GoogleIdReply(), null);
                     case "GOOGLE":
@@ -435,233 +330,6 @@ namespace ZypherServer
             {
                 Console.WriteLine("[DB] Error in " + cmd + ": " + ex.Message);
                 return new AuthResult("ERR|Server error, please try again", null);
-            }
-        }
-
-        // REGISTER|username|email|passwordHash  ->  CODE_SENT
-        private static async Task<string> RegisterAsync(string username, string email, string passHash)
-        {
-            if (!UsernameRegex.IsMatch(username)) return "ERR|Username must be 3-20 letters, numbers or _";
-            if (!EmailRegex.IsMatch(email) || email.Length > 190) return "ERR|Invalid email address";
-            if (!HashRegex.IsMatch(passHash)) return "ERR|Invalid password";
-
-            using (MySqlConnection conn = await Database.OpenAsync())
-            {
-                // A TRANSACTION: the check, the clean-up, the new account and its code happen together -
-                // all of them or none (if anything fails in the middle, everything is undone: "rollback").
-                long accountId;
-                string code;
-
-                // The slow password hashing is done BEFORE the transaction, so the tables aren't held meanwhile.
-                string hash, salt;
-                HashPassword(passHash, out hash, out salt);
-
-                using (MySqlTransaction tx = await conn.BeginTransactionAsync())
-                {
-                    // Is the name or the email already used by a real (verified) account?
-                    using (MySqlCommand chk = new MySqlCommand(
-                        "SELECT COUNT(*) FROM accounts WHERE verified=1 AND (username=@u OR email=@e);", conn))
-                    {
-                        chk.Parameters.AddWithValue("@u", username);
-                        chk.Parameters.AddWithValue("@e", email);
-                        if (Convert.ToInt32(await chk.ExecuteScalarAsync()) > 0)
-                            return "ERR|Username or email is already taken";
-                    }
-
-                    // Remove an earlier sign-up with the same name/email that was never finished.
-                    using (MySqlCommand clean = new MySqlCommand(
-                        "DELETE FROM accounts WHERE verified=0 AND (username=@u OR email=@e);", conn))
-                    {
-                        clean.Parameters.AddWithValue("@u", username);
-                        clean.Parameters.AddWithValue("@e", email);
-                        await clean.ExecuteNonQueryAsync();
-                    }
-
-                    using (MySqlCommand ins = new MySqlCommand(
-                        "INSERT INTO accounts (username, email, password_hash, salt, verified, created_at) " +
-                        "VALUES (@u,@e,@h,@s,0,@t); SELECT LAST_INSERT_ID();", conn))
-                    {
-                        ins.Parameters.AddWithValue("@u", username);
-                        ins.Parameters.AddWithValue("@e", email);
-                        ins.Parameters.AddWithValue("@h", hash);
-                        ins.Parameters.AddWithValue("@s", salt);
-                        ins.Parameters.AddWithValue("@t", DateTime.UtcNow);
-                        accountId = Convert.ToInt64(await ins.ExecuteScalarAsync());
-                    }
-
-                    code = await CreateCodeAsync(conn, (int)accountId, "register");
-                    await tx.CommitAsync();   // saved for real only here
-                }
-
-                // The email is sent AFTER the transaction (sending takes seconds; the tables shouldn't wait).
-                bool sent = await SendCodeAsync(new SignUpEmail(email, code, CodeMinutes));
-                if (!sent)
-                {
-                    using (MySqlCommand undo = new MySqlCommand("DELETE FROM accounts WHERE id=@i;", conn))
-                    {
-                        undo.Parameters.AddWithValue("@i", accountId);
-                        await undo.ExecuteNonQueryAsync();
-                    }
-                    return "ERR|Could not send the email. Check the address and try again";
-                }
-                return "CODE_SENT";
-            }
-        }
-
-        // VERIFY|username|code  ->  OK
-        private static async Task<string> VerifyAsync(string username, string code)
-        {
-            using (MySqlConnection conn = await Database.OpenAsync())
-            {
-                int id = await FindAccountIdAsync(conn, username);
-                if (id == -1)
-                    return "ERR|Wrong code";
-
-                if (!await CheckCodeAsync(conn, id, "register", code))
-                    return "ERR|Wrong or expired code";
-
-                using (MySqlCommand upd = new MySqlCommand("UPDATE accounts SET verified=1 WHERE id=@i;", conn))
-                {
-                    upd.Parameters.AddWithValue("@i", id);
-                    await upd.ExecuteNonQueryAsync();
-                }
-                return "OK";
-            }
-        }
-
-        // LOGIN|username|passwordHash  ->  OK  (and this connection is logged in)
-        private static async Task<AuthResult> LoginAsync(string username, string passHash)
-        {
-            AuthResult wrong = new AuthResult("ERR|Wrong username or password", null);
-            if (!UsernameRegex.IsMatch(username) || !HashRegex.IsMatch(passHash))
-                return wrong;
-
-            using (MySqlConnection conn = await Database.OpenAsync())
-            {
-                int id;
-                string storedHash, storedSalt, realName;
-                bool verified;
-
-                using (MySqlCommand sel = new MySqlCommand(
-                    "SELECT id, password_hash, salt, verified, username FROM accounts WHERE username=@u;", conn))
-                {
-                    sel.Parameters.AddWithValue("@u", username);
-                    using (MySqlDataReader r = await sel.ExecuteReaderAsync())
-                    {
-                        if (!await r.ReadAsync())
-                        {
-                            // No such user. We still do the slow password hashing (and throw the result away),
-                            // so the answer takes as long as for a real user with a wrong password -
-                            // otherwise the timing alone would tell which usernames exist.
-                            string unusedHash, unusedSalt;
-                            HashPassword(passHash, out unusedHash, out unusedSalt);
-                            return wrong;
-                        }
-                        id = r.GetInt32(0);
-                        storedHash = r.GetString(1);
-                        storedSalt = r.GetString(2);
-                        verified = r.GetBoolean(3);
-                        realName = r.GetString(4);    // the name as it was written at sign-up ("Adam", not "adam")
-                    }
-                }
-
-                if (!PasswordMatches(passHash, storedHash, storedSalt))
-                    return wrong;
-                if (!verified)
-                    return new AuthResult("ERR|Account not verified yet. Sign up again to get a new code", null);
-
-                using (MySqlCommand upd = new MySqlCommand("UPDATE accounts SET last_login=@t WHERE id=@i;", conn))
-                {
-                    upd.Parameters.AddWithValue("@t", DateTime.UtcNow);
-                    upd.Parameters.AddWithValue("@i", id);
-                    await upd.ExecuteNonQueryAsync();
-                }
-                return new AuthResult("OK", realName);
-            }
-        }
-
-        // FORGOT|usernameOrEmail  ->  CODE_SENT
-        // (always CODE_SENT, so nobody can find out which accounts exist)
-        private static async Task<string> ForgotAsync(string identifier)
-        {
-            identifier = identifier.ToLowerInvariant();
-            using (MySqlConnection conn = await Database.OpenAsync())
-            {
-                int id;
-                string email;
-                using (MySqlCommand sel = new MySqlCommand(
-                    "SELECT id, email FROM accounts WHERE verified=1 AND (LOWER(username)=@i OR email=@i);", conn))
-                {
-                    sel.Parameters.AddWithValue("@i", identifier);
-                    using (MySqlDataReader r = await sel.ExecuteReaderAsync())
-                    {
-                        if (!await r.ReadAsync())
-                            return "CODE_SENT";
-                        id = r.GetInt32(0);
-                        email = r.GetString(1);
-                    }
-                }
-
-                string code = await CreateCodeAsync(conn, id, "reset");
-                await SendCodeAsync(new PasswordResetEmail(email, code, CodeMinutes));
-                return "CODE_SENT";
-            }
-        }
-
-        // RESET|usernameOrEmail|code|newPasswordHash  ->  OK
-        private static async Task<string> ResetAsync(string identifier, string code, string newHash)
-        {
-            if (!HashRegex.IsMatch(newHash))
-                return "ERR|Invalid password";
-            identifier = identifier.ToLowerInvariant();
-
-            using (MySqlConnection conn = await Database.OpenAsync())
-            {
-                int id;
-                string username;
-                using (MySqlCommand sel = new MySqlCommand(
-                    "SELECT id, username FROM accounts WHERE verified=1 AND (LOWER(username)=@i OR email=@i);", conn))
-                {
-                    sel.Parameters.AddWithValue("@i", identifier);
-                    using (MySqlDataReader r = await sel.ExecuteReaderAsync())
-                    {
-                        if (!await r.ReadAsync())
-                            return "ERR|Wrong or expired code";
-                        id = r.GetInt32(0);
-                        username = r.GetString(1);
-                    }
-                }
-
-                if (!await CheckCodeAsync(conn, id, "reset", code))
-                    return "ERR|Wrong or expired code";
-
-                string hash, salt;
-                HashPassword(newHash, out hash, out salt);
-                using (MySqlCommand upd = new MySqlCommand("UPDATE accounts SET password_hash=@h, salt=@s WHERE id=@i;", conn))
-                {
-                    upd.Parameters.AddWithValue("@h", hash);
-                    upd.Parameters.AddWithValue("@s", salt);
-                    upd.Parameters.AddWithValue("@i", id);
-                    await upd.ExecuteNonQueryAsync();
-                }
-
-                // The password changed - maybe because someone else knew the old one.
-                // So everyone who is logged in with the old password is thrown out (Sessions.cs).
-                await EndAllSessionsAsync(conn, username);
-                return "OK";
-            }
-        }
-
-        // The id of an account, or -1 if there is no such account.
-        private static async Task<int> FindAccountIdAsync(MySqlConnection conn, string username)
-        {
-            using (MySqlCommand cmd = new MySqlCommand("SELECT id FROM accounts WHERE username=@u;", conn))
-            {
-                cmd.Parameters.AddWithValue("@u", username);
-                object found = await cmd.ExecuteScalarAsync();
-                if (found == null)
-                    return -1;
-                return Convert.ToInt32(found);
             }
         }
 
