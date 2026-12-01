@@ -1,0 +1,264 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+
+namespace ZypherTrainer
+{
+    // Trains the "is this photo a document?" model for Zypher, and checks how good it is.
+    //
+    // Folders (outside the Git repo - the pictures are not uploaded):
+    //     C:\Users\<you>\ZypherAI\mobilenetv2-12.onnx     the ready-made image model (downloaded once)
+    //     C:\Users\<you>\ZypherAI\data\document\           pictures of documents (made up - no real IDs!)
+    //     C:\Users\<you>\ZypherAI\data\photo\              regular pictures
+    // Result:
+    //     C:\Users\<you>\ZypherAI\document-classifier.json  our trained model (later copied into the app)
+    //
+    // Steps: 1. read the pictures  2. split them: 80% to learn from, 20% to test on (never seen while learning)
+    //        3. 1000 numbers per picture (MobileNetV2)  4. train  5. test: confusion matrix, precision, recall
+    //        6. save the model
+    internal class Program
+    {
+        private const int Epochs = 500;
+        private const float LearningRate = 0.05f;
+        private const float L2 = 0.01f;
+        private const double TestShare = 0.2;   // 20% of each kind is kept aside for testing
+        private const int Seed = 42;            // the same "random" split every run, so results can be compared
+
+        private static int Main(string[] args)
+        {
+            string home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "ZypherAI");
+            string modelPath = Path.Combine(home, "mobilenetv2-12.onnx");
+            string dataFolder = Path.Combine(home, "data");
+            string outputPath = Path.Combine(home, "document-classifier.json");
+
+            if (!File.Exists(modelPath))
+            {
+                Console.WriteLine("Missing the image model: " + modelPath);
+                return 1;
+            }
+
+            // 1. The pictures.
+            List<string> documents = PicturesIn(Path.Combine(dataFolder, "document"));
+            List<string> photos = PicturesIn(Path.Combine(dataFolder, "photo"));
+            Console.WriteLine("Found " + documents.Count + " documents and " + photos.Count + " photos.");
+            if (documents.Count < 5 || photos.Count < 5)
+            {
+                Console.WriteLine("Put at least 5 pictures in each folder (50+ is much better).");
+                return 1;
+            }
+
+            // 2. Split each kind 80/20, so both kinds are in the test.
+            Random random = new Random(Seed);
+            Shuffle(documents, random);
+            Shuffle(photos, random);
+            List<string> trainFiles = new List<string>();
+            List<int> trainLabels = new List<int>();
+            List<string> testFiles = new List<string>();
+            List<int> testLabels = new List<int>();
+            Split(documents, 1, trainFiles, trainLabels, testFiles, testLabels);
+            Split(photos, 0, trainFiles, trainLabels, testFiles, testLabels);
+            Console.WriteLine("Training on " + trainFiles.Count + " pictures, testing on " + testFiles.Count + ".");
+
+            using (ImageFeatures extractor = new ImageFeatures(modelPath))
+            {
+                // 3. The 1000 numbers of every picture.
+                Console.WriteLine();
+                Console.WriteLine("Reading the pictures with MobileNetV2...");
+                List<float[]> trainFeatures = new List<float[]>();
+                List<int> trainKept = new List<int>();
+                ReadAll(extractor, trainFiles, trainLabels, trainFeatures, trainKept, null);
+                List<float[]> testFeatures = new List<float[]>();
+                List<int> testKept = new List<int>();
+                List<string> testKeptFiles = new List<string>();
+                ReadAll(extractor, testFiles, testLabels, testFeatures, testKept, testKeptFiles);
+
+                // 4. Train.
+                Console.WriteLine();
+                Console.WriteLine("Training (logistic regression, " + Epochs + " epochs)...");
+                DocumentModel model = new DocumentModel();
+                model.Train(trainFeatures, trainKept, Epochs, LearningRate, L2);
+
+                // 5. How good is it?
+                Console.WriteLine();
+                Console.WriteLine("=== On the TRAINING pictures (it has seen these) ===");
+                Report(model, trainFeatures, trainKept, 0.5f);
+                Console.WriteLine();
+                Console.WriteLine("=== On the TEST pictures (never seen - this is the real result) ===");
+                Report(model, testFeatures, testKept, 0.5f);
+
+                Console.WriteLine();
+                Console.WriteLine("Choosing the threshold (score >= threshold -> \"document\"):");
+                Console.WriteLine("  threshold  precision  recall  missed docs  false alarms");
+                float[] thresholds = { 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f };
+                foreach (float t in thresholds)
+                {
+                    int[] m = Confusion(model, testFeatures, testKept, t);
+                    Console.WriteLine("  " + t.ToString("0.0").PadRight(11) + Percent(Precision(m)).PadRight(11) +
+                        Percent(Recall(m)).PadRight(8) + m[2].ToString().PadRight(13) + m[1]);
+                }
+
+                Console.WriteLine();
+                Console.WriteLine("Test pictures it got wrong:");
+                bool any = false;
+                for (int i = 0; i < testFeatures.Count; i++)
+                {
+                    float score = model.Score(testFeatures[i]);
+                    int guess = 0;
+                    if (score >= 0.5f)
+                        guess = 1;
+                    if (guess != testKept[i])
+                    {
+                        any = true;
+                        Console.WriteLine("  " + Path.GetFileName(testKeptFiles[i]) + "  (really " + KindName(testKept[i]) +
+                            ", score " + score.ToString("0.00") + ")");
+                    }
+                }
+                if (!any)
+                    Console.WriteLine("  none");
+
+                // 6. Save.
+                string json = JsonSerializer.Serialize(model);
+                File.WriteAllText(outputPath, json);
+                Console.WriteLine();
+                Console.WriteLine("Saved the model: " + outputPath);
+            }
+            return 0;
+        }
+
+        // =================== THE PICTURES ===================
+
+        private static List<string> PicturesIn(string folder)
+        {
+            List<string> list = new List<string>();
+            if (!Directory.Exists(folder))
+                return list;
+            foreach (string file in Directory.GetFiles(folder))
+            {
+                string ext = Path.GetExtension(file).ToLowerInvariant();
+                if (ext == ".jpg" || ext == ".jpeg" || ext == ".png" || ext == ".webp" || ext == ".bmp")
+                    list.Add(file);
+            }
+            list.Sort();   // the same order every run (then the seeded shuffle gives the same split)
+            return list;
+        }
+
+        // Fisher-Yates shuffle: walk from the end, swap every item with a random one before it (or itself).
+        private static void Shuffle(List<string> list, Random random)
+        {
+            for (int i = list.Count - 1; i > 0; i--)
+            {
+                int j = random.Next(i + 1);
+                string temp = list[i];
+                list[i] = list[j];
+                list[j] = temp;
+            }
+        }
+
+        private static void Split(List<string> files, int label, List<string> trainFiles, List<int> trainLabels,
+            List<string> testFiles, List<int> testLabels)
+        {
+            int testCount = (int)Math.Round(files.Count * TestShare);
+            if (testCount < 1)
+                testCount = 1;
+            for (int i = 0; i < files.Count; i++)
+            {
+                if (i < testCount)
+                {
+                    testFiles.Add(files[i]);
+                    testLabels.Add(label);
+                }
+                else
+                {
+                    trainFiles.Add(files[i]);
+                    trainLabels.Add(label);
+                }
+            }
+        }
+
+        private static void ReadAll(ImageFeatures extractor, List<string> files, List<int> labels,
+            List<float[]> features, List<int> keptLabels, List<string> keptFiles)
+        {
+            for (int i = 0; i < files.Count; i++)
+            {
+                float[] f = extractor.FromFile(files[i]);
+                if (f == null)
+                {
+                    Console.WriteLine("  skipped (not a picture): " + Path.GetFileName(files[i]));
+                    continue;
+                }
+                features.Add(f);
+                keptLabels.Add(labels[i]);
+                if (keptFiles != null)
+                    keptFiles.Add(files[i]);
+            }
+            Console.WriteLine("  " + features.Count + " pictures read.");
+        }
+
+        // =================== MEASURING ===================
+
+        // [TP, FP, FN, TN] - "positive" = document.
+        //   TP: a document, and it said document        FN: a document, but it said photo (missed)
+        //   FP: a photo, but it said document (false alarm)   TN: a photo, and it said photo
+        private static int[] Confusion(DocumentModel model, List<float[]> features, List<int> labels, float threshold)
+        {
+            int[] m = new int[4];
+            for (int i = 0; i < features.Count; i++)
+            {
+                bool saysDocument = model.Score(features[i]) >= threshold;
+                bool isDocument = labels[i] == 1;
+                if (isDocument && saysDocument)
+                    m[0]++;
+                else if (!isDocument && saysDocument)
+                    m[1]++;
+                else if (isDocument && !saysDocument)
+                    m[2]++;
+                else
+                    m[3]++;
+            }
+            return m;
+        }
+
+        // Of the pictures it CALLED documents, how many really were?
+        private static double Precision(int[] m)
+        {
+            if (m[0] + m[1] == 0)
+                return 0;
+            return (double)m[0] / (m[0] + m[1]);
+        }
+
+        // Of the REAL documents, how many did it find?
+        private static double Recall(int[] m)
+        {
+            if (m[0] + m[2] == 0)
+                return 0;
+            return (double)m[0] / (m[0] + m[2]);
+        }
+
+        private static void Report(DocumentModel model, List<float[]> features, List<int> labels, float threshold)
+        {
+            int[] m = Confusion(model, features, labels, threshold);
+            double accuracy = (double)(m[0] + m[3]) / features.Count;
+
+            Console.WriteLine("Confusion matrix (threshold " + threshold.ToString("0.0") + "):");
+            Console.WriteLine("                     said document   said photo");
+            Console.WriteLine("  really document    " + m[0].ToString().PadRight(16) + m[2]);
+            Console.WriteLine("  really photo       " + m[1].ToString().PadRight(16) + m[3]);
+            Console.WriteLine("Accuracy  " + Percent(accuracy) + "   (right answers out of all)");
+            Console.WriteLine("Precision " + Percent(Precision(m)) + "   (of what it called a document, really documents)");
+            Console.WriteLine("Recall    " + Percent(Recall(m)) + "   (of the real documents, found)");
+        }
+
+        private static string Percent(double value)
+        {
+            return (value * 100).ToString("0.0") + "%";
+        }
+
+        private static string KindName(int label)
+        {
+            if (label == 1)
+                return "document";
+            return "photo";
+        }
+    }
+}
