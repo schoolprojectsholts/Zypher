@@ -1,4 +1,5 @@
 using System;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
@@ -20,6 +21,7 @@ namespace ZypherServer
     //     stolen and already used (a "replay") is worth nothing.
     //   - Logging out deletes the token on the server too, not only in the app.
     //   - A token is valid for SessionDays days at most.
+    //   - A password reset deletes all the user's tokens and disconnects them (EndAllSessionsAsync).
     internal partial class Program
     {
         private const int SessionDays = 7;
@@ -119,6 +121,25 @@ namespace ZypherServer
                     await upd.ExecuteNonQueryAsync();
                 }
                 return new AuthResult("OK|" + newToken, owner);
+            }
+        }
+
+        // After a password reset: deletes ALL the user's session tokens (no device can come back
+        // with RESUME) and closes the connection the user has open right now, if any.
+        // The app then sees "Please log in again" and must log in with the new password.
+        private static async Task EndAllSessionsAsync(MySqlConnection conn, string username)
+        {
+            using (MySqlCommand del = new MySqlCommand("DELETE FROM sessions WHERE username=@u;", conn))
+            {
+                del.Parameters.AddWithValue("@u", username);
+                await del.ExecuteNonQueryAsync();
+            }
+
+            Socket online = GetClient(username);
+            if (online != null)
+            {
+                Console.WriteLine("[SESSION] Password reset: disconnected " + username);
+                CloseSocket(online);   // its HandleClientAsync notices and cleans up (RemoveClient)
             }
         }
 

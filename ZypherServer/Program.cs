@@ -651,14 +651,18 @@ namespace ZypherServer
             using (MySqlConnection conn = await OpenAsync())
             {
                 int id;
+                string username;
                 using (MySqlCommand sel = new MySqlCommand(
-                    "SELECT id FROM accounts WHERE verified=1 AND (LOWER(username)=@i OR email=@i);", conn))
+                    "SELECT id, username FROM accounts WHERE verified=1 AND (LOWER(username)=@i OR email=@i);", conn))
                 {
                     sel.Parameters.AddWithValue("@i", identifier);
-                    object found = await sel.ExecuteScalarAsync();
-                    if (found == null)
-                        return "ERR|Wrong or expired code";
-                    id = Convert.ToInt32(found);
+                    using (MySqlDataReader r = await sel.ExecuteReaderAsync())
+                    {
+                        if (!await r.ReadAsync())
+                            return "ERR|Wrong or expired code";
+                        id = r.GetInt32(0);
+                        username = r.GetString(1);
+                    }
                 }
 
                 if (!await CheckCodeAsync(conn, id, "reset", code))
@@ -673,6 +677,10 @@ namespace ZypherServer
                     upd.Parameters.AddWithValue("@i", id);
                     await upd.ExecuteNonQueryAsync();
                 }
+
+                // The password changed - maybe because someone else knew the old one.
+                // So everyone who is logged in with the old password is thrown out (Sessions.cs).
+                await EndAllSessionsAsync(conn, username);
                 return "OK";
             }
         }
