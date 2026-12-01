@@ -17,11 +17,11 @@ namespace ZypherServer
     //   DEL|chat|id                   a message was deleted
     //   GONE|chat                     the whole chat was deleted
     //   GUPD|chat                     the group's picture or bio changed
-    internal partial class Program
+    internal static class ChatService
     {
         // =================== SETUP ===================
 
-        private static async Task InitExtrasAsync(MySqlConnection conn)
+        internal static async Task InitExtrasAsync(MySqlConnection conn)
         {
             // New columns for tables made by older versions (AddColumnIfMissingAsync works on MySQL and MariaDB).
             try
@@ -42,11 +42,11 @@ namespace ZypherServer
         // =================== HELPERS ===================
 
         // Is this user in the list? (without caring about capital letters)
-        private static bool IsMember(List<string> members, string username)
+        internal static bool IsMember(List<string> members, string username)
         {
             foreach (string member in members)
             {
-                if (SameName(member, username))
+                if (Program.SameName(member, username))
                     return true;
             }
             return false;
@@ -66,7 +66,7 @@ namespace ZypherServer
         }
 
         // Saves a message and returns its new id.
-        private static async Task<long> InsertMessageAsync(MySqlConnection conn, int convId, string sender, string content, string kind)
+        internal static async Task<long> InsertMessageAsync(MySqlConnection conn, int convId, string sender, string content, string kind)
         {
             // If the chat has a disappearing-messages timer, the message gets an expiry time.
             int ttl = await GetTimerAsync(conn, convId);
@@ -89,10 +89,10 @@ namespace ZypherServer
         }
 
         // Sends a line to everybody in the list (also to the sender, so every message gets its id back).
-        private static async Task BroadcastAsync(List<string> members, string line)
+        internal static async Task BroadcastAsync(List<string> members, string line)
         {
             foreach (string member in members)
-                await NotifyAsync(member, line);
+                await Program.NotifyAsync(member, line);
         }
 
         // Sends a line to everybody in the list except me.
@@ -100,8 +100,8 @@ namespace ZypherServer
         {
             foreach (string member in members)
             {
-                if (!SameName(member, me))
-                    await NotifyAsync(member, line);
+                if (!Program.SameName(member, me))
+                    await Program.NotifyAsync(member, line);
             }
         }
 
@@ -130,7 +130,7 @@ namespace ZypherServer
                 return null;
             }
 
-            if (bytes.Length < 40 || bytes.Length > MaxImageBytes + 100)
+            if (bytes.Length < 40 || bytes.Length > Program.MaxImageBytes + 100)
                 return null;
             return bytes;
         }
@@ -139,14 +139,14 @@ namespace ZypherServer
 
         // Tells only the sender that their message was NOT saved or sent:  SENDERR|chat|reason
         // For the app it is a "chat line" (like MSG), not the answer to a request, so it can come any time.
-        private static async Task SendFailedAsync(string username, int convId, string reason)
+        internal static async Task SendFailedAsync(string username, int convId, string reason)
         {
             Console.WriteLine("[" + username + " -> chat " + convId + "] NOT sent: " + reason);
-            await NotifyAsync(username, "SENDERR|" + convId + "|" + reason);
+            await Program.NotifyAsync(username, "SENDERR|" + convId + "|" + reason);
         }
 
         // MSG|chat|ENC1:...
-        private static async Task SendTextAsync(string username, string line)
+        internal static async Task SendTextAsync(string username, string line)
         {
             string[] p = line.Split('|', 3);
             int convId = ChatIdOf(p);
@@ -214,9 +214,9 @@ namespace ZypherServer
                     if (isMember)
                     {
                         // The scrambled bytes are saved as they are (.enc). Only the apps can unlock them.
-                        Directory.CreateDirectory(ImageFolder);
+                        Directory.CreateDirectory(Program.ImageFolder);
                         string fileName = Guid.NewGuid().ToString("N") + ".enc";
-                        await File.WriteAllBytesAsync(Path.Combine(ImageFolder, fileName), bytes);
+                        await File.WriteAllBytesAsync(Path.Combine(Program.ImageFolder, fileName), bytes);
                         newId[0] = await InsertMessageAsync(conn, convId, username, fileName, kind);
                     }
                 }
@@ -238,7 +238,7 @@ namespace ZypherServer
         }
 
         // IMG|chat|ENC1:base64
-        private static async Task SendImageMessageAsync(string username, string line)
+        internal static async Task SendImageMessageAsync(string username, string line)
         {
             string[] p = line.Split('|', 3);
             int convId = ChatIdOf(p);
@@ -254,7 +254,7 @@ namespace ZypherServer
         }
 
         // IMGONCE|chat|ENC1:base64 : a photo that each receiver can open only once.
-        private static async Task SendOnceMessageAsync(string username, string line)
+        internal static async Task SendOnceMessageAsync(string username, string line)
         {
             string[] p = line.Split('|', 3);
             int convId = ChatIdOf(p);
@@ -271,7 +271,7 @@ namespace ZypherServer
         }
 
         // GIF|chat|ENC1:...   (the GIPHY link is encrypted too; the receiving app checks it)
-        private static async Task SendGifMessageAsync(string username, string line)
+        internal static async Task SendGifMessageAsync(string username, string line)
         {
             string[] p = line.Split('|', 3);
             int convId = ChatIdOf(p);
@@ -319,7 +319,7 @@ namespace ZypherServer
 
         // OPEN|chat : answers "OK|memberCount|timer", then one line per old message, then the votes
         // and who has read what.
-        private static async Task OpenChatAsync(ClientSession client, string username, string line)
+        internal static async Task OpenChatAsync(ClientSession client, string username, string line)
         {
             string[] p = line.Split('|', 3);
             int convId = ChatIdOf(p);
@@ -346,7 +346,7 @@ namespace ZypherServer
                     {
                         cmd.Parameters.AddWithValue("@c", convId);
                         cmd.Parameters.AddWithValue("@now", DateTime.UtcNow);
-                        cmd.Parameters.AddWithValue("@n", HistoryCount);
+                        cmd.Parameters.AddWithValue("@n", Program.HistoryCount);
                         using (MySqlDataReader r = await cmd.ExecuteReaderAsync())
                         {
                             while (await r.ReadAsync())
@@ -368,7 +368,7 @@ namespace ZypherServer
                         if (!opened)
                         {
                             string sql;
-                            if (SameName(m.Sender, username))
+                            if (Program.SameName(m.Sender, username))
                                 sql = "SELECT COUNT(*) FROM once_views WHERE message_id=@i;";        // my photo: did anybody open it?
                             else
                                 sql = "SELECT COUNT(*) FROM once_views WHERE message_id=@i AND username=@u;";   // did I open it?
@@ -384,7 +384,7 @@ namespace ZypherServer
                     }
 
                     // 3. The votes of the polls above, and how far each member has read.
-                    List<string> extra = await PollVoteLinesAsync(conn, convId, pollIds);
+                    List<string> extra = await Program.PollVoteLinesAsync(conn, convId, pollIds);
                     using (MySqlCommand cmd = new MySqlCommand(
                         "SELECT username, last_read_id FROM conversation_members WHERE conversation_id=@c;", conn))
                     {
@@ -395,7 +395,7 @@ namespace ZypherServer
                             {
                                 string who = r.GetString(0);
                                 long lastRead = r.GetInt64(1);
-                                if (lastRead > 0 && !SameName(who, username))
+                                if (lastRead > 0 && !Program.SameName(who, username))
                                     extra.Add("SEEN|" + convId + "|" + who + "|" + lastRead);
                             }
                         }
@@ -404,7 +404,7 @@ namespace ZypherServer
                     // 4. Send it all.
                     await client.SendAsync("OK|" + members.Count + "|" + ttl);
                     foreach (Message m in messages)
-                        await client.SendAsync(m.ToHistoryLine(ImageFolder));
+                        await client.SendAsync(m.ToHistoryLine(Program.ImageFolder));
                     foreach (string e in extra)
                         await client.SendAsync(e);
                 }
@@ -419,7 +419,7 @@ namespace ZypherServer
         // =================== TYPING AND READ RECEIPTS ===================
 
         // TYPING|chat : tells the others that this user is typing.
-        private static async Task HandleTypingAsync(string username, string line)
+        internal static async Task HandleTypingAsync(string username, string line)
         {
             int convId = ChatIdOf(line.Split('|', 3));
             if (convId == -1)
@@ -441,7 +441,7 @@ namespace ZypherServer
         }
 
         // READ|chat : this user has seen everything in the chat so far.
-        private static async Task HandleReadAsync(string username, string line)
+        internal static async Task HandleReadAsync(string username, string line)
         {
             int convId = ChatIdOf(line.Split('|', 3));
             if (convId == -1)
@@ -488,14 +488,14 @@ namespace ZypherServer
 
         // DELMSG|chat|id   DELCHAT|chat   LEAVEGROUP|chat   GINFO|chat   SETGROUP|chat|bio
         // SETGROUPAVATAR|chat|base64   SETTTL|chat|seconds   VIEWONCE|chat|id
-        private static async Task<string> HandleExtraCommandAsync(string username, string line)
+        internal static async Task<string> HandleExtraCommandAsync(string username, string line)
         {
             string[] p = line.Split('|', 3);
             string command = p[0].ToUpperInvariant();
             int convId = ChatIdOf(p);
             if (convId == -1)
                 return "ERR|Chat not found";
-            string rest = Rest(p, 2);
+            string rest = Program.Rest(p, 2);
 
             switch (command)
             {
@@ -553,7 +553,7 @@ namespace ZypherServer
                 }
                 if (sender == null)
                     return "ERR|Message not found";
-                if (!SameName(sender, username))
+                if (!Program.SameName(sender, username))
                     return "ERR|You can only delete your own messages";
 
                 await DeleteOneMessageAsync(conn, msgId, kind, content);
@@ -568,7 +568,7 @@ namespace ZypherServer
         private static async Task DeleteOneMessageAsync(MySqlConnection conn, long msgId, string kind, string content)
         {
             if (kind == "image" || kind == "once")
-                DeleteFile(ImageFolder, content);
+                Program.DeleteFile(Program.ImageFolder, content);
 
             using (MySqlCommand del = new MySqlCommand("DELETE FROM chat_messages WHERE id=@i;", conn))
             {
@@ -614,7 +614,7 @@ namespace ZypherServer
                     }
                 }
 
-                if (!force && type == "group" && !SameName(createdBy, username))
+                if (!force && type == "group" && !Program.SameName(createdBy, username))
                     return "ERR|Only " + createdBy + " (who created the group) can delete it";
 
                 // The photo files of this chat (deleted only after the rows are really gone, below).
@@ -651,8 +651,8 @@ namespace ZypherServer
                 // Only now the files: if the database part had failed, the chat would still be there
                 // and must still have its photos.
                 foreach (string file in files)
-                    DeleteFile(ImageFolder, file);
-                DeleteFile(AvatarFolder, avatarFile);
+                    Program.DeleteFile(Program.ImageFolder, file);
+                Program.DeleteFile(Program.AvatarFolder, avatarFile);
 
                 Console.WriteLine("[" + username + "] deleted chat " + convId);
                 await BroadcastToOthersAsync(members, username, "GONE|" + convId);
@@ -724,7 +724,7 @@ namespace ZypherServer
                         createdBy = r.GetString(3);
                         avatar = "";
                         if (!r.IsDBNull(4))
-                            avatar = ReadPicture(AvatarFolder, r.GetString(4));
+                            avatar = Program.ReadPicture(Program.AvatarFolder, r.GetString(4));
                     }
                 }
                 if (type != "group")
@@ -746,7 +746,7 @@ namespace ZypherServer
                 using (MySqlCommand upd = new MySqlCommand(
                     "UPDATE conversations SET bio=@b WHERE id=@c AND type='group';", conn))
                 {
-                    upd.Parameters.AddWithValue("@b", CleanText(bio, 150));
+                    upd.Parameters.AddWithValue("@b", Program.CleanText(bio, 150));
                     upd.Parameters.AddWithValue("@c", convId);
                     int changed = await upd.ExecuteNonQueryAsync();
                     if (changed == 0)
@@ -770,7 +770,7 @@ namespace ZypherServer
                 string newFile = null;
                 if (base64.Length > 0)
                 {
-                    newFile = await SaveJpegAsync(AvatarFolder, base64);
+                    newFile = await Program.SaveJpegAsync(Program.AvatarFolder, base64);
                     if (newFile.StartsWith("ERR|"))
                         return newFile;
                 }
@@ -790,7 +790,7 @@ namespace ZypherServer
                     await upd.ExecuteNonQueryAsync();
                 }
 
-                DeleteFile(AvatarFolder, oldFile);
+                Program.DeleteFile(Program.AvatarFolder, oldFile);
                 await BroadcastToOthersAsync(members, username, "GUPD|" + convId);
                 return "OK";
             }
@@ -828,7 +828,7 @@ namespace ZypherServer
         }
 
         // Runs for as long as the server runs: every 5 seconds it removes the messages whose time is up.
-        private static async Task RunExpirySweeperAsync()
+        internal static async Task RunExpirySweeperAsync()
         {
             while (true)
             {
@@ -917,7 +917,7 @@ namespace ZypherServer
                     }
                 }
                 if (sender == null || kind != "once") return "ERR|Photo not found";
-                if (SameName(sender, username)) return "ERR|You sent this photo";
+                if (Program.SameName(sender, username)) return "ERR|You sent this photo";
                 if (content.Length == 0) return "ERR|This photo was already opened";
 
                 // INSERT IGNORE adds 0 rows if this person already opened it: only the first open counts.
@@ -930,7 +930,7 @@ namespace ZypherServer
                         return "ERR|You already opened this photo";
                 }
 
-                string path = Path.Combine(ImageFolder, Path.GetFileName(content));
+                string path = Path.Combine(Program.ImageFolder, Path.GetFileName(content));
                 if (!File.Exists(path))
                     return "ERR|This photo is no longer available";
                 string data = "ENC1:" + Convert.ToBase64String(await File.ReadAllBytesAsync(path));
@@ -944,7 +944,7 @@ namespace ZypherServer
                 }
                 if (views >= members.Count - 1)
                 {
-                    DeleteFile(ImageFolder, content);
+                    Program.DeleteFile(Program.ImageFolder, content);
                     using (MySqlCommand clear = new MySqlCommand("UPDATE chat_messages SET content='' WHERE id=@i;", conn))
                     {
                         clear.Parameters.AddWithValue("@i", msgId);
@@ -956,6 +956,227 @@ namespace ZypherServer
                 await BroadcastAsync(members, "VIEWED|" + convId + "|" + msgId + "|" + username);
                 return "ONCEDATA|" + data;
             }
+        }
+
+        // =================== CREATING AND LISTING CHATS (moved from Program.cs) ===================
+
+        // CHATS -> one line per chat:  id, type, title, preview, other person, last sender, last kind, last text
+        // The server can't read the messages, so the app builds the preview text itself.
+        internal static async Task<string> ListChatsAsync(string username)
+        {
+            string sql = @"
+                SELECT c.id, c.type,
+                  CASE WHEN c.type='dm'
+                       THEN (SELECT m2.username FROM conversation_members m2
+                             WHERE m2.conversation_id=c.id AND m2.username<>@u LIMIT 1)
+                       ELSE c.name END AS title,
+                  (SELECT m.sender  FROM chat_messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_sender,
+                  (SELECT m.kind    FROM chat_messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_kind,
+                  (SELECT m.content FROM chat_messages m WHERE m.conversation_id=c.id AND m.kind='text' ORDER BY m.id DESC LIMIT 1) AS last_text,
+                  (SELECT MAX(m.id) FROM chat_messages m WHERE m.conversation_id=c.id) AS last_id
+                FROM conversations c
+                JOIN conversation_members cm ON cm.conversation_id=c.id
+                WHERE cm.username=@u
+                ORDER BY COALESCE(last_id,0) DESC, c.id DESC;";
+
+            using (MySqlConnection conn = await Database.OpenAsync())
+            {
+                // First read all the rows (one reader at a time per connection), then build the lines.
+                List<ChatSummary> chats = new List<ChatSummary>();
+                using (MySqlCommand cmd = new MySqlCommand(sql, conn))
+                {
+                    cmd.Parameters.AddWithValue("@u", username);
+                    using (MySqlDataReader r = await cmd.ExecuteReaderAsync())
+                    {
+                        while (await r.ReadAsync())
+                        {
+                            ChatSummary chat = new ChatSummary();
+                            chat.Id = r.GetInt32(0);
+                            chat.Type = r.GetString(1);
+                            chat.Title = r.IsDBNull(2) ? "(unknown)" : r.GetString(2);
+                            chat.LastSender = r.IsDBNull(3) ? "" : r.GetString(3);
+                            chat.LastKind = r.IsDBNull(4) ? "" : r.GetString(4);
+                            string kind = chat.LastKind;
+
+                            string content = "";
+                            if (kind == "text" && !r.IsDBNull(5))
+                            {
+                                content = r.GetString(5);
+                                if (content.StartsWith("ENC1:"))
+                                {
+                                    if (content.Length > 2000)
+                                        content = "";            // too long for a preview
+                                }
+                                else
+                                {
+                                    content = Program.OneLine(content, 60);   // an old message from before encryption
+                                }
+                            }
+                            chat.LastText = content;
+                            chats.Add(chat);
+                        }
+                    }
+                }
+
+                List<string> lines = new List<string>();
+                foreach (ChatSummary chat in chats)
+                {
+                    // A direct chat shows the other person's display name (if they set one).
+                    chat.OtherUser = "";
+                    if (chat.Type == "dm")
+                    {
+                        chat.OtherUser = chat.Title;
+                        string display = await Program.GetDisplayNameAsync(conn, chat.OtherUser);
+                        if (display != "")
+                            chat.Title = display;
+                    }
+                    chat.Title = Program.OneLine(chat.Title, 40);
+
+                    lines.Add(chat.ToLine());   // Message.cs
+                }
+                return "CHATS|" + string.Join("\n", lines);
+            }
+        }
+
+        // The real username (as written at sign-up), or null if there is no such verified user.
+        internal static async Task<string> FindUserAsync(MySqlConnection conn, string name)
+        {
+            if (!Program.UsernameRegex.IsMatch(name))
+                return null;
+            using (MySqlCommand cmd = new MySqlCommand("SELECT username FROM accounts WHERE username=@u AND verified=1;", conn))
+            {
+                cmd.Parameters.AddWithValue("@u", name);
+                return Database.AsText(await cmd.ExecuteScalarAsync());
+            }
+        }
+
+        // Creates a chat (dm or group) with its members. Returns the new chat's id.
+        private static async Task<int> AddConversationAsync(MySqlConnection conn, string type, string name, string dmKey,
+            string creator, List<string> members)
+        {
+            // A TRANSACTION: the chat and all its members are saved together. Without it, an error in the
+            // middle could leave a chat with only some of its members (or with none).
+            long id;
+            using (MySqlTransaction tx = await conn.BeginTransactionAsync())
+            {
+                using (MySqlCommand ins = new MySqlCommand(
+                    "INSERT INTO conversations (type, name, dm_key, created_by, created_at) VALUES (@t,@n,@k,@c,@d); SELECT LAST_INSERT_ID();", conn))
+                {
+                    ins.Parameters.AddWithValue("@t", type);
+                    ins.Parameters.AddWithValue("@n", Database.ToDb(name));
+                    ins.Parameters.AddWithValue("@k", Database.ToDb(dmKey));
+                    ins.Parameters.AddWithValue("@c", creator);
+                    ins.Parameters.AddWithValue("@d", DateTime.UtcNow);
+                    id = Convert.ToInt64(await ins.ExecuteScalarAsync());
+                }
+
+                foreach (string member in members)
+                {
+                    using (MySqlCommand add = new MySqlCommand(
+                        "INSERT IGNORE INTO conversation_members (conversation_id, username) VALUES (@i,@u);", conn))
+                    {
+                        add.Parameters.AddWithValue("@i", id);
+                        add.Parameters.AddWithValue("@u", member);
+                        await add.ExecuteNonQueryAsync();
+                    }
+                }
+
+                await tx.CommitAsync();   // if we never get here, "using" undoes everything (rollback)
+            }
+            return (int)id;
+        }
+
+        // DM|username
+        internal static async Task<string> StartDmAsync(string me, string other)
+        {
+            using (MySqlConnection conn = await Database.OpenAsync())
+            {
+                string target = await FindUserAsync(conn, other);
+                if (target == null)
+                    return "ERR|No user named \"" + other + "\"";
+                if (Program.SameName(target, me))
+                    return "ERR|You can't message yourself";
+
+                // Each pair of people has one direct chat. Its key is the two names in ABC order: "adam,dana".
+                string a = me.ToLowerInvariant();
+                string b = target.ToLowerInvariant();
+                string key;
+                if (string.CompareOrdinal(a, b) < 0)
+                    key = a + "," + b;
+                else
+                    key = b + "," + a;
+
+                using (MySqlCommand sel = new MySqlCommand("SELECT id FROM conversations WHERE dm_key=@k;", conn))
+                {
+                    sel.Parameters.AddWithValue("@k", key);
+                    object found = await sel.ExecuteScalarAsync();
+                    if (found != null)
+                        return "OK|" + Convert.ToInt32(found);   // the chat already exists
+                }
+
+                List<string> members = new List<string>();
+                members.Add(me);
+                members.Add(target);
+                int id = await AddConversationAsync(conn, "dm", null, key, me, members);
+                await Program.NotifyAsync(target, "NEW|" + id);
+                return "OK|" + id;
+            }
+        }
+
+        // GROUP|name|user1,user2,...
+        internal static async Task<string> CreateGroupAsync(string me, string name, string memberList)
+        {
+            if (!Program.GroupNameRegex.IsMatch(name))
+                return "ERR|Group name must be 1-30 characters";
+
+            // The names that were asked for, without repeats and without me.
+            List<string> wanted = new List<string>();
+            string[] parts = memberList.Split(new char[] { ',', ' ', ';' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (string part in parts)
+            {
+                if (!Program.SameName(part, me) && !IsMember(wanted, part))
+                    wanted.Add(part);
+            }
+
+            if (wanted.Count == 0) return "ERR|Add at least one other member";
+            if (wanted.Count > 50) return "ERR|A group can have up to 50 members";
+
+            using (MySqlConnection conn = await Database.OpenAsync())
+            {
+                List<string> members = new List<string>();
+                members.Add(me);
+                foreach (string w in wanted)
+                {
+                    string found = await FindUserAsync(conn, w);
+                    if (found == null)
+                        return "ERR|No user named \"" + w + "\"";
+                    members.Add(found);
+                }
+
+                int id = await AddConversationAsync(conn, "group", name, null, me, members);
+                foreach (string member in members)
+                {
+                    if (member != me)
+                        await Program.NotifyAsync(member, "NEW|" + id);
+                }
+                return "OK|" + id;
+            }
+        }
+
+        // The usernames of everybody in a chat.
+        internal static async Task<List<string>> GetMembersAsync(MySqlConnection conn, int conversationId)
+        {
+            List<string> list = new List<string>();
+            using (MySqlCommand cmd = new MySqlCommand("SELECT username FROM conversation_members WHERE conversation_id=@c;", conn))
+            {
+                cmd.Parameters.AddWithValue("@c", conversationId);
+                using (MySqlDataReader r = await cmd.ExecuteReaderAsync())
+                {
+                    while (await r.ReadAsync())
+                        list.Add(r.GetString(0));
+                }
+            }
+            return list;
         }
     }
 }

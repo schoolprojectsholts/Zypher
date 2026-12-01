@@ -106,8 +106,8 @@ namespace ZypherServer
 
             using (MySqlConnection conn = await Database.OpenAsync())
             {
-                List<string> members = await GetMembersAsync(conn, convId);
-                if (!IsMember(members, username))
+                List<string> members = await ChatService.GetMembersAsync(conn, convId);
+                if (!ChatService.IsMember(members, username))
                     return "ERR|Chat not found";
 
                 List<string> targets;

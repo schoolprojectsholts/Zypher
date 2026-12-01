@@ -223,7 +223,7 @@ namespace ZypherServer
                 string[] p = line.Split('|', 3);
                 int convId;
                 if (p.Length >= 2 && int.TryParse(p[1], out convId))
-                    await SendFailedAsync(username, convId, "Too many messages too fast. Please wait a moment");
+                    await ChatService.SendFailedAsync(username, convId, "Too many messages too fast. Please wait a moment");
             }
             return false;
         }

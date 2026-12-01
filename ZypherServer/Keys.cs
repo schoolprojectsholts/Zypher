@@ -200,8 +200,8 @@ namespace ZypherServer
         {
             using (MySqlConnection conn = await Database.OpenAsync())
             {
-                List<string> members = await GetMembersAsync(conn, convId);
-                if (!IsMember(members, username))
+                List<string> members = await ChatService.GetMembersAsync(conn, convId);
+                if (!ChatService.IsMember(members, username))
                     return "ERR|Chat not found";
 
                 using (MySqlCommand cmd = new MySqlCommand(
@@ -240,8 +240,8 @@ namespace ZypherServer
         {
             using (MySqlConnection conn = await Database.OpenAsync())
             {
-                List<string> members = await GetMembersAsync(conn, convId);
-                if (!IsMember(members, username))
+                List<string> members = await ChatService.GetMembersAsync(conn, convId);
+                if (!ChatService.IsMember(members, username))
                     return "ERR|Chat not found";
 
                 List<string> haveKey = await UsersWithKeyAsync(conn, convId);
@@ -254,7 +254,7 @@ namespace ZypherServer
                         pub = "";
 
                     string has = "0";
-                    if (IsMember(haveKey, member))
+                    if (ChatService.IsMember(haveKey, member))
                         has = "1";
 
                     rows.Add(member + "\t" + pub + "\t" + has);
@@ -294,13 +294,13 @@ namespace ZypherServer
         {
             using (MySqlConnection conn = await Database.OpenAsync())
             {
-                List<string> members = await GetMembersAsync(conn, convId);
-                if (!IsMember(members, username))
+                List<string> members = await ChatService.GetMembersAsync(conn, convId);
+                if (!ChatService.IsMember(members, username))
                     return "ERR|Chat not found";
 
                 List<string> have = await UsersWithKeyAsync(conn, convId);
                 bool chatHasNoKeys = have.Count == 0;
-                bool iHaveKey = IsMember(have, username);
+                bool iHaveKey = ChatService.IsMember(have, username);
                 if (!chatHasNoKeys && !iHaveKey)
                     return "ERR|You do not have this chat's key";
 

@@ -41,13 +41,13 @@ namespace ZypherServer
 
             using (MySqlConnection conn = await Database.OpenAsync())
             {
-                List<string> members = await GetMembersAsync(conn, convId);
-                if (!IsMember(members, username))
+                List<string> members = await ChatService.GetMembersAsync(conn, convId);
+                if (!ChatService.IsMember(members, username))
                     return "ERR|Chat not found";
 
-                long id = await InsertMessageAsync(conn, convId, username, content, "poll");
+                long id = await ChatService.InsertMessageAsync(conn, convId, username, content, "poll");
                 Console.WriteLine("[" + username + " -> chat " + convId + "] poll");
-                await BroadcastAsync(members, "POLL|" + convId + "|" + id + "|" + username + "|" + content);
+                await ChatService.BroadcastAsync(members, "POLL|" + convId + "|" + id + "|" + username + "|" + content);
             }
             return "OK";
         }
@@ -68,8 +68,8 @@ namespace ZypherServer
 
             using (MySqlConnection conn = await Database.OpenAsync())
             {
-                List<string> members = await GetMembersAsync(conn, convId);
-                if (!IsMember(members, username))
+                List<string> members = await ChatService.GetMembersAsync(conn, convId);
+                if (!ChatService.IsMember(members, username))
                     return "ERR|Chat not found";
 
                 // Is there really a poll with this id in this chat?
@@ -92,13 +92,13 @@ namespace ZypherServer
                     await up.ExecuteNonQueryAsync();
                 }
 
-                await BroadcastAsync(members, "PVOTE|" + convId + "|" + pollId + "|" + username + "|" + choice);
+                await ChatService.BroadcastAsync(members, "PVOTE|" + convId + "|" + pollId + "|" + username + "|" + choice);
             }
             return "OK";
         }
 
         // When a chat is opened: the votes of the polls in it (sent after the history lines).
-        private static async Task<List<string>> PollVoteLinesAsync(MySqlConnection conn, int convId, List<long> pollIds)
+        internal static async Task<List<string>> PollVoteLinesAsync(MySqlConnection conn, int convId, List<long> pollIds)
         {
             List<string> lines = new List<string>();
             foreach (long pollId in pollIds)
