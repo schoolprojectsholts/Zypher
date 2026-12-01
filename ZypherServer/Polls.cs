@@ -18,7 +18,7 @@ namespace ZypherServer
 
         private static async Task InitPollsAsync(MySqlConnection conn)
         {
-            await RunSqlAsync(conn, @"
+            await Database.RunSqlAsync(conn, @"
                 CREATE TABLE IF NOT EXISTS poll_votes (
                     message_id BIGINT NOT NULL,
                     username VARCHAR(20) NOT NULL,
@@ -39,7 +39,7 @@ namespace ZypherServer
             if (!content.StartsWith("ENC1:") || content.Length > 8000)
                 return "ERR|Bad poll";
 
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 List<string> members = await GetMembersAsync(conn, convId);
                 if (!IsMember(members, username))
@@ -66,7 +66,7 @@ namespace ZypherServer
             if (choice < 0 || choice >= MaxPollChoices)
                 return "ERR|Bad vote";
 
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 List<string> members = await GetMembersAsync(conn, convId);
                 if (!IsMember(members, username))

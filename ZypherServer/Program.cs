@@ -46,13 +46,6 @@ namespace ZypherServer
         private static string FromAddress = Secret("FromAddress");    // the sender people see (empty = SmtpUser)
         private static string GiphyApiKey = Secret("GiphyApiKey");    // empty = GIF search is off
 
-        // Database login, from secrets.txt (DbUser, DbPassword) - never written in the code.
-        // Use a MySQL user that can only reach the zypher database (see secrets.example.txt).
-        // If they are missing, the XAMPP default is used (root, empty password) with a warning.
-        private static string DbUser = SecretOrDefault("DbUser", "root");
-        private static string DbPassword = Secret("DbPassword");
-        private static string ServerConnectionString = BuildConnectionString(false);   // no database chosen (to create it)
-        private static string ConnectionString = BuildConnectionString(true);          // the zypher database
 
         private const int CodeMinutes = 10;      // how long a code stays valid
         private const int MaxCodeTries = 5;      // wrong guesses allowed per code
@@ -116,37 +109,15 @@ namespace ZypherServer
             return "";
         }
 
-        // Like Secret, but gives back defaultValue when the line is missing or empty.
-        private static string SecretOrDefault(string name, string defaultValue)
-        {
-            string value = Secret(name);
-            if (value == "")
-                return defaultValue;
-            return value;
-        }
-
-        // Builds the MySQL connection text. MySqlConnectionStringBuilder takes care of special
-        // characters (a password with ';' in it would break a string we glued together ourselves).
-        private static string BuildConnectionString(bool withDatabase)
-        {
-            MySqlConnectionStringBuilder builder = new MySqlConnectionStringBuilder();
-            builder.Server = "localhost";
-            builder.Port = 3306;
-            builder.UserID = DbUser;
-            builder.Password = DbPassword;
-            // While a transaction is open on a connection, every command on that connection belongs to it
-            // (so helper methods like CreateCodeAsync don't need the transaction passed to them).
-            builder.IgnoreCommandTransaction = true;
-            if (withDatabase)
-                builder.Database = "zypher";
-            return builder.ConnectionString;
-        }
-
         // ======================= START =======================
 
         private static async Task Main(string[] args)
         {
             Console.WriteLine("[SERVER] Zypher server");
+
+            // The database login, from secrets.txt (DbUser, DbPassword) - never written in the code.
+            // Use a MySQL user that can only reach the zypher database (see secrets.example.txt).
+            Database.Configure(Secret("DbUser"), Secret("DbPassword"));
             await InitDatabaseAsync();
             LoadCertificate();                          // the TLS certificate (Net.cs)
 
@@ -183,23 +154,19 @@ namespace ZypherServer
 
         private static async Task InitDatabaseAsync()
         {
-            if (DbUser == "root")
+            if (Database.UserName == "root")
                 Console.WriteLine("[DB] Warning: connecting as root. Put DbUser and DbPassword (a user only for zypher) in secrets.txt.");
             else
-                Console.WriteLine("[DB] Connecting as " + DbUser);
+                Console.WriteLine("[DB] Connecting as " + Database.UserName);
 
             try
             {
                 // Create the database itself if it doesn't exist yet.
-                using (MySqlConnection serverConn = new MySqlConnection(ServerConnectionString))
-                {
-                    await serverConn.OpenAsync();
-                    await RunSqlAsync(serverConn, "CREATE DATABASE IF NOT EXISTS zypher CHARACTER SET utf8mb4;");
-                }
+                await Database.CreateDatabaseIfMissingAsync();
 
-                using (MySqlConnection conn = await OpenAsync())
+                using (MySqlConnection conn = await Database.OpenAsync())
                 {
-                    await RunSqlAsync(conn, @"
+                    await Database.RunSqlAsync(conn, @"
                         CREATE TABLE IF NOT EXISTS accounts (
                             id INT AUTO_INCREMENT PRIMARY KEY,
                             username VARCHAR(20) NOT NULL UNIQUE,
@@ -251,11 +218,11 @@ namespace ZypherServer
                     string[] tables = { "chat_messages", "conversations", "profiles" };
                     foreach (string table in tables)
                     {
-                        await RunSqlAsync(conn, "ALTER TABLE " + table + " CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;");
+                        await Database.RunSqlAsync(conn, "ALTER TABLE " + table + " CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;");
                     }
 
                     // Each message has a kind: text, image, gif, once or poll.
-                    await AddColumnIfMissingAsync(conn, "chat_messages", "kind", "VARCHAR(8) NOT NULL DEFAULT 'text'");
+                    await Database.AddColumnIfMissingAsync(conn, "chat_messages", "kind", "VARCHAR(8) NOT NULL DEFAULT 'text'");
 
                     // The tables of the other files.
                     await InitExtrasAsync(conn);
@@ -280,60 +247,6 @@ namespace ZypherServer
                 Console.WriteLine("[SERVER] Could not connect to MySQL: " + ex.Message);
                 Console.WriteLine("[SERVER] Sign up / login will not work until this is fixed.");
             }
-        }
-
-        // Opens a new connection to the zypher database. The caller closes it (using).
-        private static async Task<MySqlConnection> OpenAsync()
-        {
-            MySqlConnection conn = new MySqlConnection(ConnectionString);
-            await conn.OpenAsync();
-            return conn;
-        }
-
-        // Runs an SQL command that returns nothing (CREATE, ALTER...).
-        private static async Task RunSqlAsync(MySqlConnection conn, string sql)
-        {
-            using (MySqlCommand cmd = new MySqlCommand(sql, conn))
-            {
-                await cmd.ExecuteNonQueryAsync();
-            }
-        }
-
-        // Adds a column to a table that was created by an older version of the server.
-        // ("ADD COLUMN IF NOT EXISTS" works only in MariaDB, not in MySQL, so we first ask the database
-        // itself - in information_schema - whether the column is already there. This works in both.)
-        private static async Task AddColumnIfMissingAsync(MySqlConnection conn, string table, string column, string definition)
-        {
-            using (MySqlCommand check = new MySqlCommand(
-                "SELECT COUNT(*) FROM information_schema.COLUMNS " +
-                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = @t AND COLUMN_NAME = @c;", conn))
-            {
-                check.Parameters.AddWithValue("@t", table);
-                check.Parameters.AddWithValue("@c", column);
-                int found = Convert.ToInt32(await check.ExecuteScalarAsync());
-                if (found > 0)
-                    return;   // already there
-            }
-
-            // The names come only from our own code (never from an app), so building the SQL is safe here.
-            await RunSqlAsync(conn, "ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition + ";");
-            Console.WriteLine("[DB] Added the column " + table + "." + column);
-        }
-
-        // A value read from the database as text, or null if it is empty (NULL).
-        private static string AsText(object value)
-        {
-            if (value == null || value == DBNull.Value)
-                return null;
-            return value.ToString();
-        }
-
-        // A C# null must be written to the database as DBNull.Value.
-        private static object ToDb(string value)
-        {
-            if (value == null)
-                return DBNull.Value;
-            return value;
         }
 
         // Usernames are compared without caring about capital letters ("Adam" = "adam").
@@ -532,7 +445,7 @@ namespace ZypherServer
             if (!EmailRegex.IsMatch(email) || email.Length > 190) return "ERR|Invalid email address";
             if (!HashRegex.IsMatch(passHash)) return "ERR|Invalid password";
 
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 // A TRANSACTION: the check, the clean-up, the new account and its code happen together -
                 // all of them or none (if anything fails in the middle, everything is undone: "rollback").
@@ -598,7 +511,7 @@ namespace ZypherServer
         // VERIFY|username|code  ->  OK
         private static async Task<string> VerifyAsync(string username, string code)
         {
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 int id = await FindAccountIdAsync(conn, username);
                 if (id == -1)
@@ -623,7 +536,7 @@ namespace ZypherServer
             if (!UsernameRegex.IsMatch(username) || !HashRegex.IsMatch(passHash))
                 return wrong;
 
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 int id;
                 string storedHash, storedSalt, realName;
@@ -672,7 +585,7 @@ namespace ZypherServer
         private static async Task<string> ForgotAsync(string identifier)
         {
             identifier = identifier.ToLowerInvariant();
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 int id;
                 string email;
@@ -702,7 +615,7 @@ namespace ZypherServer
                 return "ERR|Invalid password";
             identifier = identifier.ToLowerInvariant();
 
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 int id;
                 string username;
@@ -872,7 +785,7 @@ namespace ZypherServer
                 WHERE cm.username=@u
                 ORDER BY COALESCE(last_id,0) DESC, c.id DESC;";
 
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 // First read all the rows (one reader at a time per connection), then build the lines.
                 List<ChatSummary> chats = new List<ChatSummary>();
@@ -939,7 +852,7 @@ namespace ZypherServer
             using (MySqlCommand cmd = new MySqlCommand("SELECT username FROM accounts WHERE username=@u AND verified=1;", conn))
             {
                 cmd.Parameters.AddWithValue("@u", name);
-                return AsText(await cmd.ExecuteScalarAsync());
+                return Database.AsText(await cmd.ExecuteScalarAsync());
             }
         }
 
@@ -956,8 +869,8 @@ namespace ZypherServer
                     "INSERT INTO conversations (type, name, dm_key, created_by, created_at) VALUES (@t,@n,@k,@c,@d); SELECT LAST_INSERT_ID();", conn))
                 {
                     ins.Parameters.AddWithValue("@t", type);
-                    ins.Parameters.AddWithValue("@n", ToDb(name));
-                    ins.Parameters.AddWithValue("@k", ToDb(dmKey));
+                    ins.Parameters.AddWithValue("@n", Database.ToDb(name));
+                    ins.Parameters.AddWithValue("@k", Database.ToDb(dmKey));
                     ins.Parameters.AddWithValue("@c", creator);
                     ins.Parameters.AddWithValue("@d", DateTime.UtcNow);
                     id = Convert.ToInt64(await ins.ExecuteScalarAsync());
@@ -982,7 +895,7 @@ namespace ZypherServer
         // DM|username
         private static async Task<string> StartDmAsync(string me, string other)
         {
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 string target = await FindUserAsync(conn, other);
                 if (target == null)
@@ -1034,7 +947,7 @@ namespace ZypherServer
             if (wanted.Count == 0) return "ERR|Add at least one other member";
             if (wanted.Count > 50) return "ERR|A group can have up to 50 members";
 
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 List<string> members = new List<string>();
                 members.Add(me);
@@ -1082,7 +995,7 @@ namespace ZypherServer
             using (MySqlCommand cmd = new MySqlCommand("SELECT display_name FROM profiles WHERE username=@u;", conn))
             {
                 cmd.Parameters.AddWithValue("@u", username);
-                string name = AsText(await cmd.ExecuteScalarAsync());
+                string name = Database.AsText(await cmd.ExecuteScalarAsync());
                 if (name == null)
                     return "";
                 return name;
@@ -1102,7 +1015,7 @@ namespace ZypherServer
 
         private static async Task<string> GetProfileAsync(string me, string who)
         {
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 string target = me;
                 if (who != "")
@@ -1136,7 +1049,7 @@ namespace ZypherServer
                 return "ERR|Display name can't be empty";
             bio = CleanText(bio, 150);
 
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             using (MySqlCommand cmd = new MySqlCommand(
                 "INSERT INTO profiles (username, display_name, bio, updated_at) VALUES (@u,@d,@b,@t) " +
                 "ON DUPLICATE KEY UPDATE display_name=VALUES(display_name), bio=VALUES(bio), updated_at=VALUES(updated_at);", conn))
@@ -1201,13 +1114,13 @@ namespace ZypherServer
                     return newFile;
             }
 
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 string oldFile;
                 using (MySqlCommand sel = new MySqlCommand("SELECT avatar_file FROM profiles WHERE username=@u;", conn))
                 {
                     sel.Parameters.AddWithValue("@u", username);
-                    oldFile = AsText(await sel.ExecuteScalarAsync());
+                    oldFile = Database.AsText(await sel.ExecuteScalarAsync());
                 }
 
                 using (MySqlCommand upd = new MySqlCommand(
@@ -1215,7 +1128,7 @@ namespace ZypherServer
                     "ON DUPLICATE KEY UPDATE avatar_file=VALUES(avatar_file), updated_at=VALUES(updated_at);", conn))
                 {
                     upd.Parameters.AddWithValue("@u", username);
-                    upd.Parameters.AddWithValue("@f", ToDb(newFile));
+                    upd.Parameters.AddWithValue("@f", Database.ToDb(newFile));
                     upd.Parameters.AddWithValue("@t", DateTime.UtcNow);
                     await upd.ExecuteNonQueryAsync();
                 }

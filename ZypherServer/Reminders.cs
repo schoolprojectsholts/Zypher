@@ -30,7 +30,7 @@ namespace ZypherServer
         private static async Task InitRemindersAsync(MySqlConnection conn)
         {
             // One row per person to remind (a reminder for a whole group = one row per member).
-            await RunSqlAsync(conn, @"
+            await Database.RunSqlAsync(conn, @"
                 CREATE TABLE IF NOT EXISTS reminders (
                     id BIGINT AUTO_INCREMENT PRIMARY KEY,
                     conversation_id INT NOT NULL,
@@ -104,7 +104,7 @@ namespace ZypherServer
                 return "ERR|Pick a time within the next year";
             DateTime due = DateTimeOffset.FromUnixTimeSeconds(dueUnix).UtcDateTime;
 
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 List<string> members = await GetMembersAsync(conn, convId);
                 if (!IsMember(members, username))
@@ -172,7 +172,7 @@ namespace ZypherServer
         // Sends one reminder if its person is online. If not, it waits in the table until they log in.
         private static async Task DeliverReminderAsync(long id)
         {
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 int convId;
                 string createdBy, target, payload;
@@ -204,7 +204,7 @@ namespace ZypherServer
         {
             try
             {
-                using (MySqlConnection conn = await OpenAsync())
+                using (MySqlConnection conn = await Database.OpenAsync())
                 {
                     // First read the lines and the ids, then send them (one reader at a time per connection).
                     List<long> ids = new List<long>();

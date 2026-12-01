@@ -28,7 +28,7 @@ namespace ZypherServer
 
         private static async Task InitSessionsAsync(MySqlConnection conn)
         {
-            await RunSqlAsync(conn, @"
+            await Database.RunSqlAsync(conn, @"
                 CREATE TABLE IF NOT EXISTS sessions (
                     token_hash CHAR(64) NOT NULL PRIMARY KEY,
                     username VARCHAR(20) NOT NULL,
@@ -78,7 +78,7 @@ namespace ZypherServer
         // SESSION -> SESSION|token
         private static async Task<string> NewSessionAsync(string username)
         {
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 string token = await SaveNewTokenAsync(conn, username);
                 return "SESSION|" + token;
@@ -92,7 +92,7 @@ namespace ZypherServer
             if (!UsernameRegex.IsMatch(username) || token.Length != 64)
                 return again;
 
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 string owner;
                 using (MySqlCommand sel = new MySqlCommand(
@@ -100,7 +100,7 @@ namespace ZypherServer
                 {
                     sel.Parameters.AddWithValue("@h", TokenHash(token));
                     sel.Parameters.AddWithValue("@old", DateTime.UtcNow.AddDays(-SessionDays));
-                    owner = AsText(await sel.ExecuteScalarAsync());
+                    owner = Database.AsText(await sel.ExecuteScalarAsync());
                 }
 
                 if (owner == null || !SameName(owner, username))
@@ -151,7 +151,7 @@ namespace ZypherServer
             if (token.Length != 64)
                 return "OK";
 
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 await DeleteTokenAsync(conn, token);
             }

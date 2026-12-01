@@ -39,7 +39,7 @@ namespace ZypherServer
         // Adds the column that links an account to a Google account (safe to run every time).
         private static async Task InitGoogleAsync(MySqlConnection conn)
         {
-            await AddColumnIfMissingAsync(conn, "accounts", "google_sub", "VARCHAR(64) NULL UNIQUE");
+            await Database.AddColumnIfMissingAsync(conn, "accounts", "google_sub", "VARCHAR(64) NULL UNIQUE");
 
             if (!GoogleReady())
                 Console.WriteLine("[SERVER] Google sign-in not set up (GoogleClientId / GoogleClientSecret in secrets.txt).");
@@ -151,14 +151,14 @@ namespace ZypherServer
             if (sub.Length == 0 || sub.Length > 64 || email.Length > 190 || !EmailRegex.IsMatch(email))
                 return failed;
 
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 // 3a. Signed in with this Google account before?
                 string username;
                 using (MySqlCommand bySub = new MySqlCommand("SELECT username FROM accounts WHERE google_sub=@g;", conn))
                 {
                     bySub.Parameters.AddWithValue("@g", sub);
-                    username = AsText(await bySub.ExecuteScalarAsync());
+                    username = Database.AsText(await bySub.ExecuteScalarAsync());
                 }
 
                 // 3b. A Zypher account with the same (verified) email: link it to Google.
@@ -167,7 +167,7 @@ namespace ZypherServer
                     using (MySqlCommand byEmail = new MySqlCommand("SELECT username FROM accounts WHERE verified=1 AND email=@e;", conn))
                     {
                         byEmail.Parameters.AddWithValue("@e", email);
-                        username = AsText(await byEmail.ExecuteScalarAsync());
+                        username = Database.AsText(await byEmail.ExecuteScalarAsync());
                     }
                     if (username != null)
                     {

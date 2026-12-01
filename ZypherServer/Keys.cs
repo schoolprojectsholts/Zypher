@@ -33,8 +33,8 @@ namespace ZypherServer
             try
             {
                 // (AddColumnIfMissingAsync works on MySQL and MariaDB.)
-                await AddColumnIfMissingAsync(conn, "accounts", "public_key", "VARCHAR(400) NULL");
-                await RunSqlAsync(conn, @"CREATE TABLE IF NOT EXISTS chat_keys (
+                await Database.AddColumnIfMissingAsync(conn, "accounts", "public_key", "VARCHAR(400) NULL");
+                await Database.RunSqlAsync(conn, @"CREATE TABLE IF NOT EXISTS chat_keys (
                     conversation_id INT NOT NULL,
                     username VARCHAR(20) NOT NULL,
                     wrapped_by VARCHAR(20) NOT NULL,
@@ -97,7 +97,7 @@ namespace ZypherServer
             using (MySqlCommand cmd = new MySqlCommand("SELECT public_key FROM accounts WHERE username=@u;", conn))
             {
                 cmd.Parameters.AddWithValue("@u", username);
-                return AsText(await cmd.ExecuteScalarAsync());
+                return Database.AsText(await cmd.ExecuteScalarAsync());
             }
         }
 
@@ -108,7 +108,7 @@ namespace ZypherServer
             if (!LooksLikeBase64(key, 400))
                 return "ERR|Invalid key";
 
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 string old = await GetPublicKeyAsync(conn, username);
                 if (old == key)
@@ -151,7 +151,7 @@ namespace ZypherServer
             }
 
             List<string> rows = new List<string>();
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 foreach (string name in names)
                 {
@@ -177,7 +177,7 @@ namespace ZypherServer
         private static async Task<string> GetContactKeysAsync(string username)
         {
             List<string> rows = new List<string>();
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             using (MySqlCommand cmd = new MySqlCommand(
                 "SELECT DISTINCT a.username, a.public_key " +
                 "FROM conversation_members me " +
@@ -198,7 +198,7 @@ namespace ZypherServer
         // GETKEY|chat -> my locked copy of the chat key.
         private static async Task<string> GetChatKeyAsync(string username, int convId)
         {
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 List<string> members = await GetMembersAsync(conn, convId);
                 if (!IsMember(members, username))
@@ -238,7 +238,7 @@ namespace ZypherServer
         // KEYINFO|chat : who is in the chat, what is their public key, and do they already have the chat key?
         private static async Task<string> KeyInfoAsync(string username, int convId)
         {
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 List<string> members = await GetMembersAsync(conn, convId);
                 if (!IsMember(members, username))
@@ -292,7 +292,7 @@ namespace ZypherServer
         // The work of SETKEYS. Runs while holding KeyLock, so it only talks to the database.
         private static async Task<string> SaveChatKeysAsync(string username, int convId, string data, List<string> told)
         {
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 List<string> members = await GetMembersAsync(conn, convId);
                 if (!IsMember(members, username))

@@ -26,12 +26,12 @@ namespace ZypherServer
             // New columns for tables made by older versions (AddColumnIfMissingAsync works on MySQL and MariaDB).
             try
             {
-                await AddColumnIfMissingAsync(conn, "conversations", "bio", "VARCHAR(150) NOT NULL DEFAULT ''");
-                await AddColumnIfMissingAsync(conn, "conversations", "avatar_file", "VARCHAR(64) NULL");
-                await AddColumnIfMissingAsync(conn, "conversation_members", "last_read_id", "BIGINT NOT NULL DEFAULT 0");
-                await AddColumnIfMissingAsync(conn, "conversations", "ttl_seconds", "INT NOT NULL DEFAULT 0");
-                await AddColumnIfMissingAsync(conn, "chat_messages", "expires_at", "DATETIME NULL");
-                await RunSqlAsync(conn, "CREATE TABLE IF NOT EXISTS once_views (message_id BIGINT NOT NULL, username VARCHAR(20) NOT NULL, PRIMARY KEY (message_id, username));");
+                await Database.AddColumnIfMissingAsync(conn, "conversations", "bio", "VARCHAR(150) NOT NULL DEFAULT ''");
+                await Database.AddColumnIfMissingAsync(conn, "conversations", "avatar_file", "VARCHAR(64) NULL");
+                await Database.AddColumnIfMissingAsync(conn, "conversation_members", "last_read_id", "BIGINT NOT NULL DEFAULT 0");
+                await Database.AddColumnIfMissingAsync(conn, "conversations", "ttl_seconds", "INT NOT NULL DEFAULT 0");
+                await Database.AddColumnIfMissingAsync(conn, "chat_messages", "expires_at", "DATETIME NULL");
+                await Database.RunSqlAsync(conn, "CREATE TABLE IF NOT EXISTS once_views (message_id BIGINT NOT NULL, username VARCHAR(20) NOT NULL, PRIMARY KEY (message_id, username));");
             }
             catch (Exception ex)
             {
@@ -166,7 +166,7 @@ namespace ZypherServer
             long id = 0;
             try
             {
-                using (MySqlConnection conn = await OpenAsync())
+                using (MySqlConnection conn = await Database.OpenAsync())
                 {
                     members = await GetMembersAsync(conn, convId);
                     isMember = IsMember(members, username);
@@ -207,7 +207,7 @@ namespace ZypherServer
             bool isMember = false;
             try
             {
-                using (MySqlConnection conn = await OpenAsync())
+                using (MySqlConnection conn = await Database.OpenAsync())
                 {
                     members = await GetMembersAsync(conn, convId);
                     isMember = IsMember(members, username);
@@ -290,7 +290,7 @@ namespace ZypherServer
             long id = 0;
             try
             {
-                using (MySqlConnection conn = await OpenAsync())
+                using (MySqlConnection conn = await Database.OpenAsync())
                 {
                     members = await GetMembersAsync(conn, convId);
                     isMember = IsMember(members, username);
@@ -325,7 +325,7 @@ namespace ZypherServer
             int convId = ChatIdOf(p);
             try
             {
-                using (MySqlConnection conn = await OpenAsync())
+                using (MySqlConnection conn = await Database.OpenAsync())
                 {
                     List<string> members = new List<string>();
                     if (convId != -1)
@@ -426,7 +426,7 @@ namespace ZypherServer
                 return;
             try
             {
-                using (MySqlConnection conn = await OpenAsync())
+                using (MySqlConnection conn = await Database.OpenAsync())
                 {
                     List<string> members = await GetMembersAsync(conn, convId);
                     if (!IsMember(members, username))
@@ -448,7 +448,7 @@ namespace ZypherServer
                 return;
             try
             {
-                using (MySqlConnection conn = await OpenAsync())
+                using (MySqlConnection conn = await Database.OpenAsync())
                 {
                     List<string> members = await GetMembersAsync(conn, convId);
                     if (!IsMember(members, username))
@@ -529,7 +529,7 @@ namespace ZypherServer
             if (!long.TryParse(idText, out msgId))
                 return "ERR|Message not found";
 
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 List<string> members = await GetMembersAsync(conn, convId);
                 if (!IsMember(members, username))
@@ -591,7 +591,7 @@ namespace ZypherServer
         // force = true skips the "only the creator may delete a group" check (used when the last member leaves).
         private static async Task<string> DeleteChatAsync(string username, int convId, bool force)
         {
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 List<string> members = await GetMembersAsync(conn, convId);
                 if (!IsMember(members, username))
@@ -665,7 +665,7 @@ namespace ZypherServer
         private static async Task<string> LeaveGroupAsync(string username, int convId)
         {
             List<string> members;
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 members = await GetMembersAsync(conn, convId);
                 if (!IsMember(members, username))
@@ -675,7 +675,7 @@ namespace ZypherServer
                 using (MySqlCommand sel = new MySqlCommand("SELECT type FROM conversations WHERE id=@c;", conn))
                 {
                     sel.Parameters.AddWithValue("@c", convId);
-                    type = AsText(await sel.ExecuteScalarAsync());
+                    type = Database.AsText(await sel.ExecuteScalarAsync());
                 }
                 if (type != "group")
                     return "ERR|Only groups can be left";
@@ -701,7 +701,7 @@ namespace ZypherServer
         // GINFO -> GINFO|name<TAB>bio<TAB>pictureBase64<TAB>creator<TAB>member1,member2,...
         private static async Task<string> GroupInfoAsync(string username, int convId)
         {
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 List<string> members = await GetMembersAsync(conn, convId);
                 if (!IsMember(members, username))
@@ -737,7 +737,7 @@ namespace ZypherServer
         // Any member may change the group's bio.
         private static async Task<string> SetGroupBioAsync(string username, int convId, string bio)
         {
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 List<string> members = await GetMembersAsync(conn, convId);
                 if (!IsMember(members, username))
@@ -761,7 +761,7 @@ namespace ZypherServer
         // Any member may change the group's picture (empty = remove it).
         private static async Task<string> SetGroupAvatarAsync(string username, int convId, string base64)
         {
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 List<string> members = await GetMembersAsync(conn, convId);
                 if (!IsMember(members, username))
@@ -779,13 +779,13 @@ namespace ZypherServer
                 using (MySqlCommand sel = new MySqlCommand("SELECT avatar_file FROM conversations WHERE id=@c AND type='group';", conn))
                 {
                     sel.Parameters.AddWithValue("@c", convId);
-                    oldFile = AsText(await sel.ExecuteScalarAsync());
+                    oldFile = Database.AsText(await sel.ExecuteScalarAsync());
                 }
 
                 using (MySqlCommand upd = new MySqlCommand(
                     "UPDATE conversations SET avatar_file=@f WHERE id=@c AND type='group';", conn))
                 {
-                    upd.Parameters.AddWithValue("@f", ToDb(newFile));
+                    upd.Parameters.AddWithValue("@f", Database.ToDb(newFile));
                     upd.Parameters.AddWithValue("@c", convId);
                     await upd.ExecuteNonQueryAsync();
                 }
@@ -808,7 +808,7 @@ namespace ZypherServer
             if (!int.TryParse(secondsText, out seconds) || Array.IndexOf(AllowedTimers, seconds) == -1)
                 return "ERR|Invalid timer";
 
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 List<string> members = await GetMembersAsync(conn, convId);
                 if (!IsMember(members, username))
@@ -846,7 +846,7 @@ namespace ZypherServer
 
         private static async Task DeleteExpiredMessagesAsync()
         {
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 // First read the expired messages (one reader at a time per connection)...
                 List<long> ids = new List<long>();
@@ -894,7 +894,7 @@ namespace ZypherServer
             if (!long.TryParse(idText, out msgId))
                 return "ERR|Photo not found";
 
-            using (MySqlConnection conn = await OpenAsync())
+            using (MySqlConnection conn = await Database.OpenAsync())
             {
                 List<string> members = await GetMembersAsync(conn, convId);
                 if (!IsMember(members, username))
