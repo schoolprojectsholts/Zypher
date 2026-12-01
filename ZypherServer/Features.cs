@@ -628,6 +628,11 @@ namespace ZypherServer
                 delViews.Parameters.AddWithValue("@i", msgId);
                 await delViews.ExecuteNonQueryAsync();
             }
+            using (MySqlCommand delVotes = new MySqlCommand("DELETE FROM poll_votes WHERE message_id=@i;", conn))
+            {
+                delVotes.Parameters.AddWithValue("@i", msgId);   // if it was a poll, its votes go too
+                await delVotes.ExecuteNonQueryAsync();
+            }
         }
 
         // DELCHAT: removes the chat and everything in it, for everybody, for good.
@@ -660,7 +665,7 @@ namespace ZypherServer
                 if (!force && type == "group" && !SameName(createdBy, username))
                     return "ERR|Only " + createdBy + " (who created the group) can delete it";
 
-                // Delete the photo files of this chat.
+                // The photo files of this chat (deleted only after the rows are really gone, below).
                 List<string> files = new List<string>();
                 using (MySqlCommand sel = new MySqlCommand(
                     "SELECT content FROM chat_messages WHERE conversation_id=@c AND kind IN ('image','once') AND content<>'';", conn))
@@ -672,21 +677,30 @@ namespace ZypherServer
                             files.Add(r.GetString(0));
                     }
                 }
-                foreach (string file in files)
-                    DeleteFile(ImageFolder, file);
-                DeleteFile(AvatarFolder, avatarFile);
-
                 // Delete the rows in every table (the order matters: the messages before the chat itself).
+                // A TRANSACTION: all of these happen, or none - never half a chat (for example messages
+                // without a chat, or a chat without members).
                 string[] statements =
                 {
                     "DELETE FROM once_views WHERE message_id IN (SELECT id FROM chat_messages WHERE conversation_id=@c);",
+                    "DELETE FROM poll_votes WHERE message_id IN (SELECT id FROM chat_messages WHERE conversation_id=@c);",
                     "DELETE FROM chat_messages WHERE conversation_id=@c;",
                     "DELETE FROM chat_keys WHERE conversation_id=@c;",
                     "DELETE FROM conversation_members WHERE conversation_id=@c;",
                     "DELETE FROM conversations WHERE id=@c;"
                 };
-                foreach (string sql in statements)
-                    await RunChatSqlAsync(conn, sql, convId, username);
+                using (MySqlTransaction tx = await conn.BeginTransactionAsync())
+                {
+                    foreach (string sql in statements)
+                        await RunChatSqlAsync(conn, sql, convId, username);
+                    await tx.CommitAsync();
+                }
+
+                // Only now the files: if the database part had failed, the chat would still be there
+                // and must still have its photos.
+                foreach (string file in files)
+                    DeleteFile(ImageFolder, file);
+                DeleteFile(AvatarFolder, avatarFile);
 
                 Console.WriteLine("[" + username + "] deleted chat " + convId);
                 await BroadcastToOthersAsync(members, username, "GONE|" + convId);
@@ -716,8 +730,13 @@ namespace ZypherServer
 
                 if (members.Count > 1)
                 {
-                    await RunChatSqlAsync(conn, "DELETE FROM conversation_members WHERE conversation_id=@c AND username=@u;", convId, username);
-                    await RunChatSqlAsync(conn, "DELETE FROM chat_keys WHERE conversation_id=@c AND username=@u;", convId, username);
+                    // Both together (a transaction): never "left the group but still has its key".
+                    using (MySqlTransaction tx = await conn.BeginTransactionAsync())
+                    {
+                        await RunChatSqlAsync(conn, "DELETE FROM conversation_members WHERE conversation_id=@c AND username=@u;", convId, username);
+                        await RunChatSqlAsync(conn, "DELETE FROM chat_keys WHERE conversation_id=@c AND username=@u;", convId, username);
+                        await tx.CommitAsync();
+                    }
                     Console.WriteLine("[" + username + "] left group " + convId);
                     return "OK";
                 }

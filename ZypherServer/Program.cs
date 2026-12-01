@@ -134,6 +134,9 @@ namespace ZypherServer
             builder.Port = 3306;
             builder.UserID = DbUser;
             builder.Password = DbPassword;
+            // While a transaction is open on a connection, every command on that connection belongs to it
+            // (so helper methods like CreateCodeAsync don't need the transaction passed to them).
+            builder.IgnoreCommandTransaction = true;
             if (withDatabase)
                 builder.Database = "zypher";
             return builder.ConnectionString;
@@ -531,42 +534,53 @@ namespace ZypherServer
 
             using (MySqlConnection conn = await OpenAsync())
             {
-                // Is the name or the email already used by a real (verified) account?
-                using (MySqlCommand chk = new MySqlCommand(
-                    "SELECT COUNT(*) FROM accounts WHERE verified=1 AND (username=@u OR email=@e);", conn))
-                {
-                    chk.Parameters.AddWithValue("@u", username);
-                    chk.Parameters.AddWithValue("@e", email);
-                    if (Convert.ToInt32(await chk.ExecuteScalarAsync()) > 0)
-                        return "ERR|Username or email is already taken";
-                }
+                // A TRANSACTION: the check, the clean-up, the new account and its code happen together -
+                // all of them or none (if anything fails in the middle, everything is undone: "rollback").
+                long accountId;
+                string code;
 
-                // Remove an earlier sign-up with the same name/email that was never finished.
-                using (MySqlCommand clean = new MySqlCommand(
-                    "DELETE FROM accounts WHERE verified=0 AND (username=@u OR email=@e);", conn))
-                {
-                    clean.Parameters.AddWithValue("@u", username);
-                    clean.Parameters.AddWithValue("@e", email);
-                    await clean.ExecuteNonQueryAsync();
-                }
-
+                // The slow password hashing is done BEFORE the transaction, so the tables aren't held meanwhile.
                 string hash, salt;
                 HashPassword(passHash, out hash, out salt);
 
-                long accountId;
-                using (MySqlCommand ins = new MySqlCommand(
-                    "INSERT INTO accounts (username, email, password_hash, salt, verified, created_at) " +
-                    "VALUES (@u,@e,@h,@s,0,@t); SELECT LAST_INSERT_ID();", conn))
+                using (MySqlTransaction tx = await conn.BeginTransactionAsync())
                 {
-                    ins.Parameters.AddWithValue("@u", username);
-                    ins.Parameters.AddWithValue("@e", email);
-                    ins.Parameters.AddWithValue("@h", hash);
-                    ins.Parameters.AddWithValue("@s", salt);
-                    ins.Parameters.AddWithValue("@t", DateTime.UtcNow);
-                    accountId = Convert.ToInt64(await ins.ExecuteScalarAsync());
+                    // Is the name or the email already used by a real (verified) account?
+                    using (MySqlCommand chk = new MySqlCommand(
+                        "SELECT COUNT(*) FROM accounts WHERE verified=1 AND (username=@u OR email=@e);", conn))
+                    {
+                        chk.Parameters.AddWithValue("@u", username);
+                        chk.Parameters.AddWithValue("@e", email);
+                        if (Convert.ToInt32(await chk.ExecuteScalarAsync()) > 0)
+                            return "ERR|Username or email is already taken";
+                    }
+
+                    // Remove an earlier sign-up with the same name/email that was never finished.
+                    using (MySqlCommand clean = new MySqlCommand(
+                        "DELETE FROM accounts WHERE verified=0 AND (username=@u OR email=@e);", conn))
+                    {
+                        clean.Parameters.AddWithValue("@u", username);
+                        clean.Parameters.AddWithValue("@e", email);
+                        await clean.ExecuteNonQueryAsync();
+                    }
+
+                    using (MySqlCommand ins = new MySqlCommand(
+                        "INSERT INTO accounts (username, email, password_hash, salt, verified, created_at) " +
+                        "VALUES (@u,@e,@h,@s,0,@t); SELECT LAST_INSERT_ID();", conn))
+                    {
+                        ins.Parameters.AddWithValue("@u", username);
+                        ins.Parameters.AddWithValue("@e", email);
+                        ins.Parameters.AddWithValue("@h", hash);
+                        ins.Parameters.AddWithValue("@s", salt);
+                        ins.Parameters.AddWithValue("@t", DateTime.UtcNow);
+                        accountId = Convert.ToInt64(await ins.ExecuteScalarAsync());
+                    }
+
+                    code = await CreateCodeAsync(conn, (int)accountId, "register");
+                    await tx.CommitAsync();   // saved for real only here
                 }
 
-                string code = await CreateCodeAsync(conn, (int)accountId, "register");
+                // The email is sent AFTER the transaction (sending takes seconds; the tables shouldn't wait).
                 bool sent = await SendCodeAsync(new SignUpEmail(email, code, CodeMinutes));
                 if (!sent)
                 {
@@ -937,27 +951,34 @@ namespace ZypherServer
         private static async Task<int> AddConversationAsync(MySqlConnection conn, string type, string name, string dmKey,
             string creator, List<string> members)
         {
+            // A TRANSACTION: the chat and all its members are saved together. Without it, an error in the
+            // middle could leave a chat with only some of its members (or with none).
             long id;
-            using (MySqlCommand ins = new MySqlCommand(
-                "INSERT INTO conversations (type, name, dm_key, created_by, created_at) VALUES (@t,@n,@k,@c,@d); SELECT LAST_INSERT_ID();", conn))
+            using (MySqlTransaction tx = await conn.BeginTransactionAsync())
             {
-                ins.Parameters.AddWithValue("@t", type);
-                ins.Parameters.AddWithValue("@n", ToDb(name));
-                ins.Parameters.AddWithValue("@k", ToDb(dmKey));
-                ins.Parameters.AddWithValue("@c", creator);
-                ins.Parameters.AddWithValue("@d", DateTime.UtcNow);
-                id = Convert.ToInt64(await ins.ExecuteScalarAsync());
-            }
-
-            foreach (string member in members)
-            {
-                using (MySqlCommand add = new MySqlCommand(
-                    "INSERT IGNORE INTO conversation_members (conversation_id, username) VALUES (@i,@u);", conn))
+                using (MySqlCommand ins = new MySqlCommand(
+                    "INSERT INTO conversations (type, name, dm_key, created_by, created_at) VALUES (@t,@n,@k,@c,@d); SELECT LAST_INSERT_ID();", conn))
                 {
-                    add.Parameters.AddWithValue("@i", id);
-                    add.Parameters.AddWithValue("@u", member);
-                    await add.ExecuteNonQueryAsync();
+                    ins.Parameters.AddWithValue("@t", type);
+                    ins.Parameters.AddWithValue("@n", ToDb(name));
+                    ins.Parameters.AddWithValue("@k", ToDb(dmKey));
+                    ins.Parameters.AddWithValue("@c", creator);
+                    ins.Parameters.AddWithValue("@d", DateTime.UtcNow);
+                    id = Convert.ToInt64(await ins.ExecuteScalarAsync());
                 }
+
+                foreach (string member in members)
+                {
+                    using (MySqlCommand add = new MySqlCommand(
+                        "INSERT IGNORE INTO conversation_members (conversation_id, username) VALUES (@i,@u);", conn))
+                    {
+                        add.Parameters.AddWithValue("@i", id);
+                        add.Parameters.AddWithValue("@u", member);
+                        await add.ExecuteNonQueryAsync();
+                    }
+                }
+
+                await tx.CommitAsync();   // if we never get here, "using" undoes everything (rollback)
             }
             return (int)id;
         }
