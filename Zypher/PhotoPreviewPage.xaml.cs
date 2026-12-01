@@ -22,6 +22,9 @@ namespace Zypher
 
     // Shows the chosen photo before it is sent. The user can turn it, make it black and white,
     // tick "View once", and then press SEND or CANCEL. Nothing is sent before SEND.
+    //
+    // AI: while the page is open, PhotoClassifier checks in the background if the photo is a document.
+    // If it is, "View once" is turned on and a short note explains why. The user still decides.
     public partial class PhotoPreviewPage : ContentPage
     {
         private byte[] original;
@@ -29,6 +32,10 @@ namespace Zypher
         private int turns;           // quarter turns clockwise (0-3)
         private bool blackWhite;
         private bool finished;
+
+        // For the AI check (PhotoClassifier):
+        private bool userChoseOnce;    // the user touched the View once switch: the AI must not change it
+        private bool settingSwitch;    // true while WE change the switch (so it doesn't count as the user)
 
         // A Task that we finish ourselves when the user decides (see ShowAsync).
         private TaskCompletionSource<PhotoChoice> result = new TaskCompletionSource<PhotoChoice>();
@@ -47,6 +54,38 @@ namespace Zypher
             original = jpeg;
             current = jpeg;
             ShowCurrent();
+
+            Task checking = CheckForDocumentAsync();   // runs in the background
+        }
+
+        // =================== AI: IS IT A DOCUMENT? ===================
+
+        // Checks the ORIGINAL photo once (turning it or black & white doesn't make it another document).
+        private async Task CheckForDocumentAsync()
+        {
+            float score = await PhotoClassifier.ScoreAsync(original);
+            System.Diagnostics.Debug.WriteLine("[AI] Document score: " + score.ToString("0.00"));
+
+            // The answer came too late (the page is closed, or the user already chose): change nothing.
+            // A score of -1 means the AI could not check it: the page works as if there were no AI.
+            if (finished || userChoseOnce || score < 0)
+                return;
+
+            if (score >= PhotoClassifier.Threshold)
+            {
+                settingSwitch = true;
+                OnceSwitch.IsToggled = true;
+                settingSwitch = false;
+                DocumentHint.IsVisible = true;
+            }
+        }
+
+        private void OnOnceToggled(object sender, ToggledEventArgs e)
+        {
+            if (settingSwitch)
+                return;   // that was the AI, not the user
+            userChoseOnce = true;
+            DocumentHint.IsVisible = false;
         }
 
         private void ShowCurrent()

@@ -38,8 +38,14 @@
                     <Label Text="View once" TextColor="{DynamicResource Text}" FontSize="15" FontAttributes="Bold" />
                     <Label Text="They can open it one time, then it is deleted" TextColor="{DynamicResource Muted}" FontSize="12" />
                 </VerticalStackLayout>
-                <Switch x:Name="OnceSwitch" Grid.Column="1" OnColor="{DynamicResource Accent}" ThumbColor="{DynamicResource Accent}" />
+                <Switch x:Name="OnceSwitch" Grid.Column="1" OnColor="{DynamicResource Accent}" ThumbColor="{DynamicResource Accent}"
+                        Toggled="OnOnceToggled" />
             </Grid>
+
+            <!-- Shown when the AI thinks the photo is a document (see PhotoClassifier.cs) -->
+            <Label x:Name="DocumentHint" IsVisible="False" Padding="4,0"
+                   Text="&#128274; This looks like a document, so View once was turned on. You can turn it off."
+                   TextColor="{DynamicResource Muted}" FontSize="12" />
 
             <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
                 <Button Grid.Column="0" Text="Cancel" FontAttributes="Bold" TextColor="{DynamicResource Accent}"
