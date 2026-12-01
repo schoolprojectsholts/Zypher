@@ -950,9 +950,7 @@ namespace Zypher
         // The second part of every line is the chat number; lines of other chats are ignored.
         public void HandleLine(string line)
         {
-            if (line.StartsWith("SYS|"))
-                AddItem(new SystemMessage(line.Substring(4)));
-            else if (line.StartsWith("TYP|"))
+            if (line.StartsWith("TYP|"))
                 OnTypingLine(line.Split('|', 3));
             else if (line.StartsWith("SEEN|"))
                 OnSeenLine(line.Split('|', 4));

@@ -416,7 +416,7 @@ namespace Zypher
         // The lines that start with these words are chat lines. Every other line is an answer to a request.
         private static string[] ChatLineStarts =
         {
-            "MSG|", "HIST|", "SYS|", "NEW|", "IMG|", "HISTIMG|", "GIF|", "HISTGIF|",
+            "MSG|", "HIST|", "NEW|", "IMG|", "HISTIMG|", "GIF|", "HISTGIF|",
             "TYP|", "SEEN|", "DEL|", "GONE|", "GUPD|", "KEYS|", "ONCE|", "HISTONCE|",
             "VIEWED|", "TTL|", "DRAW|", "RMD|", "POLL|", "HISTPOLL|", "PVOTE|", "SENDERR|"
         };
