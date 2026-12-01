@@ -12,7 +12,7 @@ namespace Zypher
     //     +---------------------+------------------------------------------+
     //     |  your profile       |                                          |
     //     |  new chat / group   |        the open chat (right side):       |
-    //     |---------------------|        messages, photos, polls, drawing  |
+    //     |---------------------|        messages, photos, polls           |
     //     |  your chats         |                                          |
     //     +---------------------+------------------------------------------+
     //

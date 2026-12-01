@@ -5,18 +5,16 @@ using MySqlConnector;
 
 namespace ZypherServer
 {
-    // Polls ("Where do we meet? A / B / C") and the data for searching a chat.
+    // Polls ("Where do we meet? A / B / C").
     //
     //   POLL|chat|ENC1:...              -> OK      everybody gets  POLL|chat|id|sender|ENC1:...
     //   VOTE|chat|pollId|choice         -> OK      everybody gets  PVOTE|chat|pollId|user|choice
-    //   SEARCHDATA|chat                 -> SEARCHDATA|id<TAB>sender<TAB>unixTime<TAB>ENC1:...  (one per line)
     //
     // The question and the answers are encrypted by the app. The server only sees
     // "user X picked answer number 2", never what answer number 2 says.
     internal partial class Program
     {
         private const int MaxPollChoices = 10;
-        private const int MaxSearchRows = 3000;
 
         private static async Task InitPollsAsync(MySqlConnection conn)
         {
@@ -116,44 +114,6 @@ namespace ZypherServer
                 }
             }
             return lines;
-        }
-
-        // SEARCHDATA|chat : all the (encrypted) text messages, so the app can search them after decrypting.
-        // The server itself can't search: it only has scrambled text.
-        private static async Task<string> SearchDataAsync(string username, string line)
-        {
-            string[] p = line.Split('|');
-            int convId;
-            if (p.Length < 2 || !int.TryParse(p[1], out convId))
-                return "ERR|Chat not found";
-
-            List<string> rows = new List<string>();
-            using (MySqlConnection conn = await OpenAsync())
-            {
-                List<string> members = await GetMembersAsync(conn, convId);
-                if (!IsMember(members, username))
-                    return "ERR|Chat not found";
-
-                using (MySqlCommand cmd = new MySqlCommand(
-                    "SELECT id, sender, sent_at, content FROM chat_messages WHERE conversation_id=@c AND kind='text' " +
-                    "AND (expires_at IS NULL OR expires_at > @now) ORDER BY id DESC LIMIT @n;", conn))
-                {
-                    cmd.Parameters.AddWithValue("@c", convId);
-                    cmd.Parameters.AddWithValue("@now", DateTime.UtcNow);
-                    cmd.Parameters.AddWithValue("@n", MaxSearchRows);
-                    using (MySqlDataReader r = await cmd.ExecuteReaderAsync())
-                    {
-                        while (await r.ReadAsync())
-                        {
-                            // The time is sent as "Unix time": seconds since 1.1.1970.
-                            DateTime sentAt = DateTime.SpecifyKind(r.GetDateTime(2), DateTimeKind.Utc);
-                            long unix = new DateTimeOffset(sentAt).ToUnixTimeSeconds();
-                            rows.Add(r.GetInt64(0) + "\t" + r.GetString(1) + "\t" + unix + "\t" + r.GetString(3));
-                        }
-                    }
-                }
-            }
-            return "SEARCHDATA|" + string.Join("\n", rows);
         }
     }
 }

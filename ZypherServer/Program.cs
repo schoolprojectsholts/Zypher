@@ -779,7 +779,6 @@ namespace ZypherServer
                     case "REMIND": return await AddReminderAsync(username, line);
                     case "POLL": return await CreatePollAsync(username, line);
                     case "VOTE": return await VoteAsync(username, line);
-                    case "SEARCHDATA": return await SearchDataAsync(username, line);
 
                     // Encryption keys (Keys.cs)
                     case "SETPUBKEY":
@@ -1433,10 +1432,6 @@ namespace ZypherServer
                     else if (line.StartsWith("TYPING|"))
                     {
                         await HandleTypingAsync(username, line);
-                    }
-                    else if (line.StartsWith("DRAW|"))
-                    {
-                        await HandleDrawAsync(username, line);
                     }
                     else if (line.StartsWith("READ|"))
                     {

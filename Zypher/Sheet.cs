@@ -13,7 +13,7 @@ namespace Zypher
     // The little pictures drawn next to the options.
     public enum SheetIcon
     {
-        None, Search, Poll, Person, Group, Timer, Off, Trash, Bell, Clock, Calendar, Radio, RadioOn, Wifi
+        None, Poll, Person, Group, Timer, Off, Trash, Bell, Clock, Calendar, Radio, RadioOn, Wifi
     }
 
     // One option in the menu. Detail is an optional small grey line under the text.
@@ -556,11 +556,6 @@ namespace Zypher
 
             switch (icon)
             {
-                case SheetIcon.Search:
-                    canvas.DrawCircle(10.5f, 10.5f, 6f);
-                    canvas.DrawLine(15f, 15f, 20f, 20f);
-                    break;
-
                 case SheetIcon.Poll:
                     canvas.FillRoundedRectangle(4.5f, 12f, 3.6f, 8f, 1.4f);
                     canvas.FillRoundedRectangle(10.2f, 5f, 3.6f, 15f, 1.4f);

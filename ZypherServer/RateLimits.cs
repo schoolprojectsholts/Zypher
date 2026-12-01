@@ -22,9 +22,9 @@ namespace ZypherServer
     //
     //
     // After login (CheckCommandLimitsAsync):
-    //   every command         at most CommandsPerSecond per user (live drawing alone sends up to 25 a second)
+    //   every command         at most CommandsPerSecond per user (normal use sends only a few a second)
     //   expensive commands    a limit per minute: GIFS (uses our GIPHY quota), REMIND, SESSION,
-    //                         SEARCHDATA (a big answer), photos (saved to disk), new chats and polls
+    //                         photos (saved to disk), new chats and polls
     //
     // "Locked" means: the command is refused until the old tries are more than the time window ago.
     // The counters are kept in memory, so restarting the server clears them.
@@ -39,7 +39,7 @@ namespace ZypherServer
         private const int EmailsPerAddressPerHour = 5;
         private const int EmailsPerIpPerHour = 10;
 
-        private const int CommandsPerSecond = 40;
+        private const int CommandsPerSecond = 20;
 
         // A 1-second window of commands for one user: when it started and how many came in it.
         private class CommandWindow
@@ -176,7 +176,6 @@ namespace ZypherServer
                 case "GIFS": return 20;          // every search calls GIPHY, and our key has a quota
                 case "REMIND": return 10;
                 case "SESSION": return 5;
-                case "SEARCHDATA": return 5;     // a big answer
                 case "IMG": return 20;           // photos are saved to the disk
                 case "IMGONCE": return 20;
                 case "SETAVATAR": return 10;
@@ -192,7 +191,7 @@ namespace ZypherServer
         private static bool IsOneWayCommand(string command)
         {
             return command == "MSG" || command == "GIF" || command == "IMG" || command == "IMGONCE"
-                || command == "TYPING" || command == "DRAW" || command == "READ";
+                || command == "TYPING" || command == "READ";
         }
 
         // Checks the limits for one command after login. True = go on and run it.

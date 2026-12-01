@@ -8,7 +8,7 @@ using MySqlConnector;
 namespace ZypherServer
 {
     // The chat features: sending messages, opening a chat, read receipts, typing, deleting,
-    // group info, disappearing messages, view-once photos and drawing together.
+    // group info, disappearing messages and view-once photos.
     //
     // Lines the server sends to the apps:
     //   MSG|chat|id|sender|text       IMG|chat|id|sender|photo       GIF|chat|id|sender|url   (HIST... = history)
@@ -1003,38 +1003,6 @@ namespace ZypherServer
 
                 await BroadcastAsync(members, "VIEWED|" + convId + "|" + msgId + "|" + username);
                 return "ONCEDATA|" + data;
-            }
-        }
-
-        // =================== DRAWING TOGETHER (the app's Ink.cs) ===================
-        //
-        // The server doesn't understand the drawing at all. An app sends   DRAW|chat|ENC1:...   and the server
-        // passes it on to the other members of that chat as   DRAW|chat|sender|ENC1:...
-        // The lines are encrypted with the chat key, so the server can't read them. Nothing is saved.
-        private static async Task HandleDrawAsync(string username, string line)
-        {
-            string[] p = line.Split('|', 3);
-            int convId = ChatIdOf(p);
-            if (convId == -1 || p.Length < 3)
-                return;
-
-            string payload = p[2];
-            if (payload.Length > 8000 || !payload.StartsWith("ENC1:"))
-                return;
-
-            try
-            {
-                using (MySqlConnection conn = await OpenAsync())
-                {
-                    List<string> members = await GetMembersAsync(conn, convId);
-                    if (!IsMember(members, username))
-                        return;
-                    await BroadcastToOthersAsync(members, username, "DRAW|" + convId + "|" + username + "|" + payload);
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine("[DB] Error in DRAW: " + ex.Message);
             }
         }
     }

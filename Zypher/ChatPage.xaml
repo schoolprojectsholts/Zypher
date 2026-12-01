@@ -147,28 +147,6 @@
                 </CollectionView.ItemTemplate>
             </CollectionView>
 
-            <!-- "Draw on the chat": see-through ink layer over the messages (only catches touches while drawing) -->
-            <GraphicsView x:Name="InkView" InputTransparent="True" />
-
-            <!-- Pen button (round, bottom right of the messages) -->
-            <Border x:Name="PenButton" WidthRequest="48" HeightRequest="48"
-                    HorizontalOptions="End" VerticalOptions="End" Margin="0,0,14,14"
-                    StrokeShape="RoundRectangle 24" Stroke="{DynamicResource LineBrush}" StrokeThickness="1"
-                    BackgroundColor="{DynamicResource Surface}" Padding="0">
-                <Border.GestureRecognizers>
-                    <TapGestureRecognizer Tapped="OnPenClicked" />
-                </Border.GestureRecognizers>
-                <shapes:Path Data="M4 20L8 19L19 8A2.1 2.1 0 0 0 16 5L5 16L4 20Z M14 7L17 10"
-                             Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.8" Fill="Transparent"
-                             StrokeLineCap="Round" StrokeLineJoin="Round"
-                             Aspect="Uniform" WidthRequest="22" HeightRequest="22"
-                             HorizontalOptions="Center" VerticalOptions="Center" />
-            </Border>
-
-            <!-- Pen tools (colours, sizes, clear, done) shown while drawing -->
-            <Border x:Name="InkBar" IsVisible="False" VerticalOptions="End"
-                    StrokeThickness="1" Stroke="{DynamicResource LineBrush}" StrokeShape="RoundRectangle 18"
-                    BackgroundColor="{DynamicResource Surface}" Margin="10,0,10,10" Padding="0" />
         </Grid>
 
         <!-- Emoji picker (hidden until the emoji button is pressed) -->

@@ -519,7 +519,7 @@ namespace Zypher
 
     // ===================== THE CHAT SCREEN =====================
     // The right panel of the HomePage: the messages of one chat, the message box, emoji, GIFs,
-    // photos, drawing, polls and reminders.
+    // photos, polls and reminders.
     public partial class ChatPage : HostedView
     {
         // Text for messages that can't be unlocked.
@@ -550,8 +550,6 @@ namespace Zypher
         private Dictionary<string, long> lastRead = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         private int seenVersion;
 
-        private InkLayer ink;              // drawing on the chat (Ink.cs)
-
         // Raised when this chat should disappear from the right panel (back button, chat deleted...).
         public event Action Closed;
 
@@ -578,7 +576,6 @@ namespace Zypher
             MessagesView.ItemsSource = items;
             PatternDrawable.AddBehind(MessagesView);
             BuildEmojiPicker();
-            BuildInk();
 
             // Recolor when the theme changes (and when coming back, in case it changed while we were hidden).
             Loaded += OnLoaded;
@@ -602,8 +599,6 @@ namespace Zypher
                 item.RefreshColors();
             if (PatternView != null)
                 PatternView.Invalidate();
-            if (ink != null)
-                ink.RefreshColors();
         }
 
         // =================== EMOJI ===================
@@ -789,8 +784,6 @@ namespace Zypher
         public void Stop()
         {
             UserSession.Connection.Disconnected -= OnConnectionLost;
-            if (ink != null)
-                ink.SetDrawing(false);
         }
 
         // The back arrow is only needed when the window is too narrow for two panels.
@@ -966,8 +959,6 @@ namespace Zypher
                 OnViewedLine(line.Split('|', 4));
             else if (line.StartsWith("KEYS|"))
                 OnKeysLine(line.Split('|', 2));
-            else if (line.StartsWith("DRAW|"))
-                OnDrawLine(line.Split('|', 4));
             else if (line.StartsWith("GUPD|"))
                 OnGroupUpdateLine(line.Split('|', 2));
             else if (line.StartsWith("POLL|") || line.StartsWith("HISTPOLL|"))
@@ -1095,19 +1086,6 @@ namespace Zypher
             {
                 Task reload = ReloadChatAsync();
             }
-        }
-
-        // DRAW|chat|sender|ENC1:... : a live drawing line from somebody (see Ink.cs)
-        private void OnDrawLine(string[] parts)
-        {
-            if (!IsThisChat(parts, 4))
-                return;
-
-            string payload = ChatCrypto.DecryptText(conversationId, parts[3]);
-            if (string.IsNullOrEmpty(payload))
-                return;
-            if (payload.StartsWith("INK|") || payload == "INKCLEAR")
-                ink.OnRemote(parts[2], payload);
         }
 
         // GUPD|chat : the group's name or picture changed
@@ -1555,40 +1533,6 @@ namespace Zypher
             }
         }
 
-        // =================== DRAWING ON THE CHAT ===================
-
-        private void BuildInk()
-        {
-            ink = new InkLayer(InkView, SendInkAsync);
-            InkBar.Content = ink.BuildToolbar(StopInk);
-        }
-
-        // The drawing layer calls this for every piece of a line it wants to send.
-        private Task<bool> SendInkAsync(string payload)
-        {
-            return DrawChannel.SendAsync(conversationId, payload);
-        }
-
-        // The pen button: start drawing on top of the messages.
-        private async void OnPenClicked(object sender, EventArgs e)
-        {
-            if (!ChatCrypto.HasCachedKey(conversationId))
-            {
-                await DisplayAlert("Draw on the chat", "This chat is still locked on your device. Try again in a moment.", "OK");
-                return;
-            }
-            ink.SetDrawing(true);
-            PenButton.IsVisible = false;
-            InkBar.IsVisible = true;
-        }
-
-        private void StopInk()
-        {
-            ink.SetDrawing(false);
-            InkBar.IsVisible = false;
-            PenButton.IsVisible = true;
-        }
-
         // =================== READ RECEIPTS ===================
 
         // The last of MY messages that has a number up to lastId (null if there is none).
@@ -1776,10 +1720,9 @@ namespace Zypher
         // The three-dots button at the top right: the themed pop-up menu (Sheet.cs).
         private async void OnMenuClicked(object sender, EventArgs e)
         {
-            const int MenuSearch = 0, MenuPoll = 1, MenuInfo = 2, MenuTimer = 3, MenuDelete = 4;
+            const int MenuPoll = 0, MenuInfo = 1, MenuTimer = 2, MenuDelete = 3;
 
             List<SheetItem> menu = new List<SheetItem>();
-            menu.Add(new SheetItem("Search in this chat", SheetIcon.Search));
             menu.Add(new SheetItem("New poll", SheetIcon.Poll));
             if (isGroup)
                 menu.Add(new SheetItem("Group info", SheetIcon.Group));
@@ -1796,9 +1739,7 @@ namespace Zypher
 
             int choice = await Sheet.ShowAsync(TitleLabel.Text, menu);
 
-            if (choice == MenuSearch)
-                await Navigation.PushAsync(new SearchPage(conversationId, TitleLabel.Text));
-            else if (choice == MenuPoll)
+            if (choice == MenuPoll)
                 await CreatePollAsync();
             else if (choice == MenuInfo)
                 await OpenInfoAsync();
