@@ -40,12 +40,13 @@ The real passwords and keys are **never** in the code or on GitHub. The server r
 
 | Line | What it is | If it is empty |
 |---|---|---|
-| `DbUser`, `DbPassword` | The database user from step 2 | The server uses `root` with no password (and prints a warning) |
+| `DbUser`, `DbPassword` | The database user from step 2 | The server stops with a message |
+| `CertPassword` | Any long password you choose – it locks `server.pfx` | The server stops with a message |
 | `SmtpUser`, `SmtpPass`, `FromAddress` | A Gmail address and its **App password** (Google account → Security → App passwords) – sends the sign-up and password-reset codes | No emails: sign-up / reset can't be completed |
 | `GiphyApiKey` | A free key from developers.giphy.com | GIF search is off |
 | `GoogleClientId`, `GoogleClientSecret` | A Google OAuth client (type **Desktop app**) – the button is shown on Windows only | "Sign in with Google" is off |
 
-The first time the server runs it also creates `server.pfx` (its TLS certificate) next to `secrets.txt`. **Never commit `secrets.txt` or `server.pfx`** (both are in `.gitignore`).
+The first time the server runs it also creates `server.pfx` (its TLS certificate and private key, locked with `CertPassword`) next to `secrets.txt`. **Never commit `secrets.txt` or `server.pfx`** (both are in `.gitignore`).
 
 ## 4. Run
 

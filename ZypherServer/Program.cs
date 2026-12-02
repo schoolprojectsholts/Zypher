@@ -124,7 +124,12 @@ namespace ZypherServer
                 return;
             }
             await InitDatabaseAsync();
-            LoadCertificate();                          // the TLS certificate (Net.cs)
+            if (!LoadCertificate())                     // the TLS certificate (Net.cs)
+            {
+                Console.WriteLine("Press Enter to close.");
+                Console.ReadLine();
+                return;
+            }
 
             // These run in the background for as long as the server runs (they are not awaited).
             Task sweeper = ChatService.RunExpirySweeperAsync();     // removes disappearing messages (ChatService.cs)

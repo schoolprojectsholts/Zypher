@@ -42,8 +42,18 @@ namespace ZypherServer
 
         // Loads server.pfx (the certificate and its private key). The first time, it is created.
         // It is kept next to secrets.txt, and like secrets.txt it must never be uploaded to Git.
-        private static void LoadCertificate()
+        // The file is locked with a password (CertPassword in secrets.txt), so a copy of the file
+        // alone is not enough to pretend to be this server.
+        // Returns false if CertPassword is missing or wrong (then the server stops).
+        private static bool LoadCertificate()
         {
+            string password = Secret("CertPassword");
+            if (password == "")
+            {
+                Console.WriteLine("[TLS] CertPassword is missing in secrets.txt (see secrets.example.txt).");
+                return false;
+            }
+
             string folder = SecretsFolder;
             if (folder == null)
                 folder = AppContext.BaseDirectory;
@@ -60,13 +70,28 @@ namespace ZypherServer
                     using (X509Certificate2 made = request.CreateSelfSigned(
                         DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(5)))
                     {
-                        File.WriteAllBytes(path, made.Export(X509ContentType.Pfx));
+                        File.WriteAllBytes(path, made.Export(X509ContentType.Pfx, password));
                     }
                 }
                 Console.WriteLine("[TLS] Created a new certificate: " + path);
             }
 
-            Certificate = X509CertificateLoader.LoadPkcs12FromFile(path, null);
+            try
+            {
+                Certificate = X509CertificateLoader.LoadPkcs12FromFile(path, password);
+            }
+            catch (CryptographicException)
+            {
+                // Maybe it is an older server.pfx that was saved WITHOUT a password:
+                // lock it with the password now. It is the same certificate, so the apps don't notice.
+                if (!LockOldCertificate(path, password))
+                {
+                    Console.WriteLine("[TLS] Could not open server.pfx: CertPassword in secrets.txt is not its password.");
+                    return false;
+                }
+                Certificate = X509CertificateLoader.LoadPkcs12FromFile(path, password);
+            }
+
             // Printed in groups of 8 - the app shows it the same way on the first connection, to compare.
             string fingerprint = Certificate.GetCertHashString(HashAlgorithmName.SHA256);
             StringBuilder grouped = new StringBuilder();
@@ -77,6 +102,25 @@ namespace ZypherServer
                 grouped.Append(fingerprint[i]);
             }
             Console.WriteLine("[TLS] Certificate fingerprint: " + grouped.ToString());
+            return true;
+        }
+
+        // An older server.pfx without a password: open it, and save it again locked with the password.
+        private static bool LockOldCertificate(string path, string password)
+        {
+            try
+            {
+                using (X509Certificate2 old = X509CertificateLoader.LoadPkcs12FromFile(path, null, X509KeyStorageFlags.Exportable))
+                {
+                    File.WriteAllBytes(path, old.Export(X509ContentType.Pfx, password));
+                }
+                Console.WriteLine("[TLS] server.pfx is now locked with CertPassword.");
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         // =================== LISTENING ===================
