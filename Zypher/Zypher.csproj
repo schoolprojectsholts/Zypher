@@ -21,7 +21,7 @@
 		<ApplicationTitle>Zypher</ApplicationTitle>
 
 		<!-- App Identifier -->
-		<ApplicationId>com.companyname.zypher</ApplicationId>
+		<ApplicationId>com.adam.zypher</ApplicationId>
 
 		<!-- Versions -->
 		<ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
