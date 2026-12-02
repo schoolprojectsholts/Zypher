@@ -115,7 +115,14 @@ namespace ZypherServer
 
             // The database login, from secrets.txt (DbUser, DbPassword) - never written in the code.
             // Use a MySQL user that can only reach the zypher database (see secrets.example.txt).
-            Database.Configure(Secret("DbUser"), Secret("DbPassword"));
+            if (!Database.Configure(Secret("DbUser"), Secret("DbPassword")))
+            {
+                Console.WriteLine("[SERVER] DbUser and DbPassword are missing in secrets.txt.");
+                Console.WriteLine("[SERVER] Add them (see secrets.example.txt and the README) and start the server again.");
+                Console.WriteLine("Press Enter to close.");
+                Console.ReadLine();
+                return;
+            }
             await InitDatabaseAsync();
             LoadCertificate();                          // the TLS certificate (Net.cs)
 
@@ -152,10 +159,9 @@ namespace ZypherServer
 
         private static async Task InitDatabaseAsync()
         {
+            Console.WriteLine("[DB] Connecting as " + Database.UserName);
             if (Database.UserName == "root")
-                Console.WriteLine("[DB] Warning: connecting as root. Put DbUser and DbPassword (a user only for zypher) in secrets.txt.");
-            else
-                Console.WriteLine("[DB] Connecting as " + Database.UserName);
+                Console.WriteLine("[DB] Warning: root can reach every database. Better: a user only for zypher (see the README).");
 
             try
             {

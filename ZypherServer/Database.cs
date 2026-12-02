@@ -13,7 +13,7 @@ namespace ZypherServer
         private const int Port = 3306;
         private const string Name = "zypher";
 
-        private static string userName = "root";
+        private static string userName = "";
         private static string password = "";
 
         // The MySQL user the server connects as (shown at start-up).
@@ -23,15 +23,15 @@ namespace ZypherServer
         }
 
         // Called once at start-up with the login from secrets.txt (DbUser, DbPassword).
-        // An empty user = the XAMPP default (root, empty password).
-        public static void Configure(string user, string pass)
+        // There is NO default login: an empty user or password returns false, and the server stops
+        // (a missing setting must never quietly turn into "root with no password").
+        public static bool Configure(string user, string pass)
         {
-            if (string.IsNullOrEmpty(user))
-                user = "root";
-            if (pass == null)
-                pass = "";
+            if (string.IsNullOrEmpty(user) || string.IsNullOrEmpty(pass))
+                return false;
             userName = user;
             password = pass;
+            return true;
         }
 
         // Builds the MySQL connection text. MySqlConnectionStringBuilder takes care of special
