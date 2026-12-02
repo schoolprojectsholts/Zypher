@@ -920,6 +920,22 @@ namespace ZypherServer
                 if (Program.SameName(sender, username)) return "ERR|You sent this photo";
                 if (content.Length == 0) return "ERR|This photo was already opened";
 
+                // Read the photo FIRST, and only then count this view. (The other way round, two people opening
+                // it at the same moment could go wrong: the last one's view deletes the file before the
+                // first one has read it. Now the file is only deleted after every viewer already has it.)
+                string path = Path.Combine(Program.ImageFolder, Path.GetFileName(content));
+                if (!File.Exists(path))
+                    return "ERR|This photo is no longer available";
+                string data;
+                try
+                {
+                    data = "ENC1:" + Convert.ToBase64String(await File.ReadAllBytesAsync(path));
+                }
+                catch (IOException)
+                {
+                    return "ERR|This photo is no longer available";   // deleted a moment ago
+                }
+
                 // INSERT IGNORE adds 0 rows if this person already opened it: only the first open counts.
                 using (MySqlCommand ins = new MySqlCommand("INSERT IGNORE INTO once_views (message_id, username) VALUES (@i,@u);", conn))
                 {
@@ -929,11 +945,6 @@ namespace ZypherServer
                     if (added == 0)
                         return "ERR|You already opened this photo";
                 }
-
-                string path = Path.Combine(Program.ImageFolder, Path.GetFileName(content));
-                if (!File.Exists(path))
-                    return "ERR|This photo is no longer available";
-                string data = "ENC1:" + Convert.ToBase64String(await File.ReadAllBytesAsync(path));
 
                 // Has everybody (except the sender) opened it now? Then delete the file.
                 long views;

@@ -127,6 +127,10 @@ namespace ZypherServer
         // REGISTER|username|email|passwordHash  ->  CODE_SENT
         public static async Task<string> RegisterAsync(string username, string email, string passHash)
         {
+            // Emails are kept in small letters, so "Adam@Gmail.com" and "adam@gmail.com" are the same address
+            // (Forgot password / Reset find it however it is typed).
+            email = email.Trim().ToLowerInvariant();
+
             if (!Program.UsernameRegex.IsMatch(username)) return "ERR|Username must be 3-20 letters, numbers or _";
             if (!Program.EmailRegex.IsMatch(email) || email.Length > 190) return "ERR|Invalid email address";
             if (!Program.HashRegex.IsMatch(passHash)) return "ERR|Invalid password";
@@ -146,7 +150,7 @@ namespace ZypherServer
                 {
                     // Is the name or the email already used by a real (verified) account?
                     using (MySqlCommand chk = new MySqlCommand(
-                        "SELECT COUNT(*) FROM accounts WHERE verified=1 AND (username=@u OR email=@e);", conn))
+                        "SELECT COUNT(*) FROM accounts WHERE verified=1 AND (username=@u OR LOWER(email)=@e);", conn))
                     {
                         chk.Parameters.AddWithValue("@u", username);
                         chk.Parameters.AddWithValue("@e", email);
@@ -154,9 +158,24 @@ namespace ZypherServer
                             return "ERR|Username or email is already taken";
                     }
 
-                    // Remove an earlier sign-up with the same name/email that was never finished.
+                    // An earlier sign-up with the same name or email that was never finished (verified=0):
+                    //   - older than the code's lifetime  -> abandoned, remove it
+                    //   - SAME name AND SAME email        -> the same person asking for a new code, replace it
+                    //   - newer, and only one of the two matches -> SOMEONE ELSE is signing up right now:
+                    //     don't delete their sign-up, refuse this one instead (try again later)
+                    using (MySqlCommand pending = new MySqlCommand(
+                        "SELECT COUNT(*) FROM accounts WHERE verified=0 AND created_at >= @fresh " +
+                        "AND (username=@u OR LOWER(email)=@e) AND NOT (username=@u AND LOWER(email)=@e);", conn))
+                    {
+                        pending.Parameters.AddWithValue("@u", username);
+                        pending.Parameters.AddWithValue("@e", email);
+                        pending.Parameters.AddWithValue("@fresh", DateTime.UtcNow.AddMinutes(-CodeMinutes));
+                        if (Convert.ToInt32(await pending.ExecuteScalarAsync()) > 0)
+                            return "ERR|Someone is signing up with this name or email right now. Try again in " + CodeMinutes + " minutes";
+                    }
+
                     using (MySqlCommand clean = new MySqlCommand(
-                        "DELETE FROM accounts WHERE verified=0 AND (username=@u OR email=@e);", conn))
+                        "DELETE FROM accounts WHERE verified=0 AND (username=@u OR LOWER(email)=@e);", conn))
                     {
                         clean.Parameters.AddWithValue("@u", username);
                         clean.Parameters.AddWithValue("@e", email);
@@ -276,7 +295,7 @@ namespace ZypherServer
                 int id;
                 string email;
                 using (MySqlCommand sel = new MySqlCommand(
-                    "SELECT id, email FROM accounts WHERE verified=1 AND (LOWER(username)=@i OR email=@i);", conn))
+                    "SELECT id, email FROM accounts WHERE verified=1 AND (LOWER(username)=@i OR LOWER(email)=@i);", conn))
                 {
                     sel.Parameters.AddWithValue("@i", identifier);
                     using (MySqlDataReader r = await sel.ExecuteReaderAsync())
@@ -306,7 +325,7 @@ namespace ZypherServer
                 int id;
                 string username;
                 using (MySqlCommand sel = new MySqlCommand(
-                    "SELECT id, username FROM accounts WHERE verified=1 AND (LOWER(username)=@i OR email=@i);", conn))
+                    "SELECT id, username FROM accounts WHERE verified=1 AND (LOWER(username)=@i OR LOWER(email)=@i);", conn))
                 {
                     sel.Parameters.AddWithValue("@i", identifier);
                     using (MySqlDataReader r = await sel.ExecuteReaderAsync())
