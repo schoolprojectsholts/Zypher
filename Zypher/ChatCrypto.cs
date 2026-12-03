@@ -96,7 +96,13 @@ namespace Zypher
                     // The first login on this device: make a new key pair and save the private half.
                     key.Dispose();
                     key = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
-                    await SaveAsync(storageKey, Convert.ToBase64String(key.ExportPkcs8PrivateKey()));
+                    bool stored = await SaveAsync(storageKey, Convert.ToBase64String(key.ExportPkcs8PrivateKey()));
+                    if (!stored)
+                    {
+                        // No safe place on this device. The key is used only until the app closes,
+                        // and the next login makes a new one. Better than leaving it readable on disk.
+                        System.Diagnostics.Debug.WriteLine("Secure storage is not available, the private key is kept in memory only.");
+                    }
                 }
 
                 identity = key;
@@ -120,38 +126,51 @@ namespace Zypher
             return identity != null && string.Equals(identityUser, UserSession.Username, StringComparison.OrdinalIgnoreCase);
         }
 
-        // The private key goes into secure storage. If a device has none, the app preferences are used instead.
+        // The private key is kept only in secure storage (locked by the operating system:
+        // Keychain on iOS/Mac, Keystore on Android, DPAPI on Windows). It is never written as plain text.
         private static async Task<string> LoadAsync(string key)
         {
+            string value = null;
             try
             {
-                string value = await SecureStorage.Default.GetAsync(key);
-                if (!string.IsNullOrEmpty(value))
-                    return value;
+                value = await SecureStorage.Default.GetAsync(key);
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine(ex);
             }
 
-            string saved = Preferences.Default.Get(key, "");
-            if (saved.Length > 0)
-                return saved;
-            return null;
+            // Older versions of the app could save the key in the normal preferences file as plain text.
+            // If it is still there, move it into secure storage and delete the plain copy.
+            if (Preferences.Default.ContainsKey(key))
+            {
+                string old = Preferences.Default.Get(key, "");
+                Preferences.Default.Remove(key);
+                if (string.IsNullOrEmpty(value) && old.Length > 0)
+                {
+                    await SaveAsync(key, old);
+                    value = old;
+                }
+            }
+
+            if (string.IsNullOrEmpty(value))
+                return null;
+            return value;
         }
 
-        private static async Task SaveAsync(string key, string value)
+        // Returns false when the device has no working secure storage. Then nothing is saved.
+        private static async Task<bool> SaveAsync(string key, string value)
         {
             try
             {
                 await SecureStorage.Default.SetAsync(key, value);
-                return;
+                return true;
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine(ex);
+                return false;
             }
-            Preferences.Default.Set(key, value);
         }
 
         // =================== LOCKING AND UNLOCKING KEYS ===================
