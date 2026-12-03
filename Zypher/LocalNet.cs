@@ -54,7 +54,7 @@ namespace Zypher
     //    - every 8 seconds tries to connect to the other addresses of its network (and to this computer)
     //      on those ports. Whoever answers HELLO, and PROVES who it is (below), is a nearby Zypher app.
     //    - every 5 seconds tries to reach the server again (RESUME with the session token).
-    // 3. While offline, a text message goes straight to the nearby apps:  PMSG|chat|number|ENC1:...|code
+    // 3. While offline, a text message goes straight to the nearby apps:  PMSG|chat|number|ENC2:...|code
     //    It is encrypted with the chat key exactly like a normal message, so only chat members can read it.
     //    It is also kept in an "outbox".
     // 4. When the server is back, the outbox is uploaded, so the server's history is complete again.
@@ -322,7 +322,7 @@ namespace Zypher
             UserSession.Connection.InjectLine("MSG|" + conv + "|0|" + me + "|" + secret);
         }
 
-        // PMSG|chat|number|ENC1:...|code    (the code proves it comes from me, on this connection, unchanged)
+        // PMSG|chat|number|ENC2:...|code    (the code proves it comes from me, on this connection, unchanged)
         private static string SignedLine(Peer peer, int conv, string secret)
         {
             long number;
@@ -827,7 +827,7 @@ namespace Zypher
                     if (line == "PING")
                         continue;   // only "I'm still here"
 
-                    // PMSG|chat|number|ENC1:...|code
+                    // PMSG|chat|number|ENC2:...|code
                     // The sender is the app on the other end, which proved who it is in the greeting.
                     // The code proves this line came from it on this connection and wasn't changed,
                     // and the number must be bigger than the last one (so a copied old line is ignored).
@@ -835,7 +835,7 @@ namespace Zypher
                     int conv;
                     long number;
                     if (f.Length != 5 || f[0] != "PMSG" || !int.TryParse(f[1], out conv) ||
-                        !long.TryParse(f[2], out number) || !f[3].StartsWith("ENC1:"))
+                        !long.TryParse(f[2], out number) || !f[3].StartsWith(ChatCrypto.Prefix))
                         continue;
 
                     string body = "PMSG|" + f[1] + "|" + f[2] + "|" + f[3];

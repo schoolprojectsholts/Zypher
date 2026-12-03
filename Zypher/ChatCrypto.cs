@@ -8,6 +8,31 @@ using Microsoft.Maui.Storage;
 
 namespace Zypher
 {
+    // All the keys of one chat that this device has.
+    // A group gets a NEW key (a new "version") every time somebody leaves it, so the person who left
+    // can't read what is written after that. Old messages still need the old keys, so all of them are kept.
+    public class ChatKeySet
+    {
+        public int Current { get; }                 // the version that new messages must use
+        public bool Fresh { get; set; }             // false = the server said the keys changed: ask again before sending
+        public Dictionary<int, byte[]> Keys { get; }  // version -> key
+
+        public ChatKeySet(int current)
+        {
+            Current = current;
+            Fresh = true;
+            Keys = new Dictionary<int, byte[]>();
+        }
+
+        // The key for new messages, or null if this device doesn't have it (yet).
+        public byte[] CurrentKey()
+        {
+            if (Keys.ContainsKey(Current))
+                return Keys[Current];
+            return null;
+        }
+    }
+
     // One member of a chat, as KEYINFO describes them.
     public class KeyMember
     {
@@ -33,17 +58,21 @@ namespace Zypher
     //  * Messages, photos and GIF links are encrypted on the sender's device with AES-GCM using the chat
     //    key, and decrypted on the receivers' devices. The server only ever sees scrambled text.
     //
-    // Encrypted text looks like  ENC1:base64( nonce(12 bytes) + tag(16 bytes) + encrypted bytes ).
+    // Encrypted text looks like  ENC2:base64( keyVersion(4 bytes) + nonce(12 bytes) + tag(16 bytes) + encrypted bytes ).
+    // The chat number, the sender's name and the key version are sealed together with the message (AAD), so a
+    // message can't be moved to another chat or shown as if somebody else sent it: it would fail to open.
+    // Old messages look like  ENC1:base64( nonce + tag + encrypted bytes )  (key version 1, no AAD). They can still be read.
     public static class ChatCrypto
     {
-        public const string Prefix = "ENC1:";
+        public const string Prefix = "ENC2:";
+        public const string OldPrefix = "ENC1:";
 
         private static ECDiffieHellman identity;     // my key pair
         private static string identityUser;          // whose key pair it is
         private static string publicKeyBase64;
 
-        // The chat keys this device already unlocked: chat number -> key.
-        private static Dictionary<int, byte[]> chatKeys = new Dictionary<int, byte[]>();
+        // The chat keys this device already unlocked: chat number -> all its key versions.
+        private static Dictionary<int, ChatKeySet> chatKeys = new Dictionary<int, ChatKeySet>();
         // When I last gave copies of a chat key to new members (so it isn't done on every message).
         private static Dictionary<int, DateTime> lastSync = new Dictionary<int, DateTime>();
 
@@ -213,24 +242,28 @@ namespace Zypher
             }
         }
 
-        // Extra text mixed into the locking, so a locked copy only works for this chat and these two people.
-        private static string WrapInfo(int conv, string wrapper, string recipient)
+        // Extra text mixed into the locking, so a locked copy only works for this chat, these two people
+        // and this key version. (Version 1 = the keys made before versions existed, they keep the old text.)
+        private static string WrapInfo(int conv, int version, string wrapper, string recipient)
         {
-            return "zypher-wrap|" + conv + "|" + wrapper.ToLowerInvariant() + "|" + recipient.ToLowerInvariant();
+            string info = "zypher-wrap|" + conv + "|" + wrapper.ToLowerInvariant() + "|" + recipient.ToLowerInvariant();
+            if (version > 1)
+                info = info + "|" + version;
+            return info;
         }
 
         // Locks the chat key for one member.
-        private static string WrapFor(int conv, byte[] chatKey, string recipient, string recipientPublic)
+        private static string WrapFor(int conv, int version, byte[] chatKey, string recipient, string recipientPublic)
         {
-            string info = WrapInfo(conv, UserSession.Username, recipient);
+            string info = WrapInfo(conv, version, UserSession.Username, recipient);
             byte[] lockKey = SharedKey(Convert.FromBase64String(recipientPublic), info);
             return Convert.ToBase64String(Seal(lockKey, chatKey, Encoding.UTF8.GetBytes(info)));
         }
 
         // Unlocks my copy of a chat key, which 'wrapper' locked for me.
-        private static byte[] Unwrap(int conv, string wrapper, string wrapperPublic, string wrapped)
+        private static byte[] Unwrap(int conv, int version, string wrapper, string wrapperPublic, string wrapped)
         {
-            string info = WrapInfo(conv, wrapper, UserSession.Username);
+            string info = WrapInfo(conv, version, wrapper, UserSession.Username);
             byte[] lockKey = SharedKey(Convert.FromBase64String(wrapperPublic), info);
             return Open(lockKey, Convert.FromBase64String(wrapped), Encoding.UTF8.GetBytes(info));
         }
@@ -279,8 +312,8 @@ namespace Zypher
 
         // =================== THE CHAT KEY ===================
 
-        // The key of a chat that this device already unlocked, or null.
-        private static byte[] CachedKey(int conv)
+        // The keys of a chat that this device already unlocked, or null.
+        private static ChatKeySet CachedSet(int conv)
         {
             lock (chatKeys)
             {
@@ -290,8 +323,28 @@ namespace Zypher
             }
         }
 
-        // Returns the chat's key, or null if this device doesn't have it (yet).
-        // With create = true, a chat that has no key at all gets a brand new one,
+        // The key for NEW messages of a chat, if this device already has it, or null.
+        private static byte[] CachedKey(int conv)
+        {
+            ChatKeySet keySet = CachedSet(conv);
+            if (keySet == null)
+                return null;
+            return keySet.CurrentKey();
+        }
+
+        // KEYS|chat arrived: somebody gave me a key, or the group got a new key because a member left.
+        // The keys I have stay (old messages need them), but before the next message is sent, ask the server again.
+        public static void ForgetChat(int conv)
+        {
+            lock (chatKeys)
+            {
+                if (chatKeys.ContainsKey(conv))
+                    chatKeys[conv].Fresh = false;
+            }
+        }
+
+        // Returns the chat's key for new messages, or null if this device doesn't have it (yet).
+        // With create = true, a chat that has no key for its current version gets a brand new one,
         // and members who are missing their copy get one (if I hold the key).
         public static async Task<byte[]> GetChatKeyAsync(int conv, bool create)
         {
@@ -301,29 +354,37 @@ namespace Zypher
             await keyLock.WaitAsync();
             try
             {
-                byte[] key = CachedKey(conv);
-                if (key == null)
-                    key = await FetchKeyAsync(conv);
-
-                if (key == null && create)
+                ChatKeySet keySet = CachedSet(conv);
+                if (keySet == null || !keySet.Fresh || keySet.CurrentKey() == null)
                 {
-                    bool made = await CreateKeyAsync(conv);
+                    ChatKeySet fetched = await FetchKeysAsync(conv);
+                    if (fetched != null)
+                        keySet = fetched;   // if the server can't be asked (offline), keep what I have
+                }
+
+                if (keySet != null && keySet.CurrentKey() == null && create)
+                {
+                    // Nobody made the key of this version yet (a new chat, or somebody just left the group).
+                    bool made = await CreateKeyAsync(conv, keySet.Current);
                     if (made)
-                        key = await FetchKeyAsync(conv);
-                }
-                else if (key != null && create)
-                {
-                    await ShareKeyAsync(conv, key);
-                }
-
-                if (key != null)
-                {
-                    lock (chatKeys)
                     {
-                        chatKeys[conv] = key;
+                        ChatKeySet fetched = await FetchKeysAsync(conv);
+                        if (fetched != null)
+                            keySet = fetched;
                     }
                 }
-                return key;
+                else if (keySet != null && keySet.CurrentKey() != null && create)
+                {
+                    await ShareKeyAsync(conv, keySet.Current, keySet.CurrentKey());
+                }
+
+                if (keySet == null)
+                    return null;
+                lock (chatKeys)
+                {
+                    chatKeys[conv] = keySet;
+                }
+                return keySet.CurrentKey();
             }
             catch (Exception ex)
             {
@@ -336,28 +397,40 @@ namespace Zypher
             }
         }
 
-        // GETKEY|chat -> WRAPPED|wrappedBy<TAB>wrapperPublicKey<TAB>wrappedKey : my locked copy, unlocked here.
-        private static async Task<byte[]> FetchKeyAsync(int conv)
+        // GETKEY|chat -> WRAPPED|currentVersion  and then one line per key version I have:
+        //                version<TAB>wrappedBy<TAB>wrapperPublicKey<TAB>wrappedKey
+        // My locked copies are unlocked here.
+        private static async Task<ChatKeySet> FetchKeysAsync(int conv)
         {
             string reply = await UserSession.Connection.RequestAsync("GETKEY|" + conv);
             if (reply == null || !reply.StartsWith("WRAPPED|"))
                 return null;
 
-            string[] f = reply.Substring(8).Split('\t');
-            if (f.Length < 3)
+            string[] lines = reply.Substring(8).Split('\n');
+            int current;
+            if (!int.TryParse(lines[0], out current))
                 return null;
-            try
+
+            ChatKeySet keySet = new ChatKeySet(current);
+            for (int i = 1; i < lines.Length; i++)
             {
-                return Unwrap(conv, f[0], f[1], f[2]);
+                string[] f = lines[i].Split('\t');
+                int version;
+                if (f.Length < 4 || !int.TryParse(f[0], out version))
+                    continue;
+                try
+                {
+                    keySet.Keys[version] = Unwrap(conv, version, f[1], f[2], f[3]);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine(ex);   // a broken copy: skip it
+                }
             }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine(ex);
-                return null;
-            }
+            return keySet;
         }
 
-        // KEYINFO|chat -> one line per member: name<TAB>publicKey<TAB>hasKey(0/1)
+        // KEYINFO|chat -> one line per member: name<TAB>publicKey<TAB>hasKey(0/1)   (hasKey = of the current version)
         private static async Task<List<KeyMember>> GetMembersAsync(int conv)
         {
             List<KeyMember> list = new List<KeyMember>();
@@ -388,9 +461,9 @@ namespace Zypher
             return missing;
         }
 
-        // The chat has no key yet: make one and lock a copy for every member who has a public key.
+        // The chat has no key for this version yet: make one and lock a copy for every member who has a public key.
         // Returns true if the server accepted it.
-        private static async Task<bool> CreateKeyAsync(int conv)
+        private static async Task<bool> CreateKeyAsync(int conv, int version)
         {
             List<KeyMember> members = await GetMembersAsync(conv);
             if (members.Count == 0)
@@ -402,16 +475,16 @@ namespace Zypher
                 return false;
 
             byte[] chatKey = RandomNumberGenerator.GetBytes(32);   // 32 bytes = 256 bits
-            string data = BuildShares(conv, chatKey, missing);
+            string data = BuildShares(conv, version, chatKey, missing);
             if (data.Length == 0)
                 return false;
 
-            string reply = await UserSession.Connection.RequestAsync("SETKEYS|" + conv + "|" + data);
+            string reply = await UserSession.Connection.RequestAsync("SETKEYS|" + conv + "|" + version + "|" + data);
             return reply == "OK";
         }
 
         // I hold the key: give a locked copy to the members who don't have one yet (at most every 20 seconds).
-        private static async Task ShareKeyAsync(int conv, byte[] chatKey)
+        private static async Task ShareKeyAsync(int conv, int version, byte[] chatKey)
         {
             if (lastSync.ContainsKey(conv) && (DateTime.UtcNow - lastSync[conv]).TotalSeconds < 20)
                 return;
@@ -422,13 +495,13 @@ namespace Zypher
             if (missing.Count == 0)
                 return;
 
-            string data = BuildShares(conv, chatKey, missing);
+            string data = BuildShares(conv, version, chatKey, missing);
             if (data.Length > 0)
-                await UserSession.Connection.RequestAsync("SETKEYS|" + conv + "|" + data);
+                await UserSession.Connection.RequestAsync("SETKEYS|" + conv + "|" + version + "|" + data);
         }
 
         // "user:lockedKey,user:lockedKey" for SETKEYS.
-        private static string BuildShares(int conv, byte[] chatKey, List<KeyMember> targets)
+        private static string BuildShares(int conv, int version, byte[] chatKey, List<KeyMember> targets)
         {
             List<string> parts = new List<string>();
             foreach (KeyMember m in targets)
@@ -437,7 +510,7 @@ namespace Zypher
                     continue;   // this person hasn't logged in with encryption yet
                 try
                 {
-                    parts.Add(m.Name + ":" + WrapFor(conv, chatKey, m.Name, m.PublicKey));
+                    parts.Add(m.Name + ":" + WrapFor(conv, version, chatKey, m.Name, m.PublicKey));
                 }
                 catch (Exception ex)
                 {
@@ -451,70 +524,116 @@ namespace Zypher
 
         public static bool IsEncrypted(string content)
         {
-            return content != null && content.StartsWith(Prefix);
+            return content != null && (content.StartsWith(Prefix) || content.StartsWith(OldPrefix));
         }
 
-        private static string Encrypt(byte[] key, byte[] data)
+        // The AAD ("additional authenticated data"): text that is NOT secret and NOT inside the message,
+        // but is checked together with it. The receiver builds it again from what the server tells them
+        // (this chat, this sender). If it is different, AES-GCM refuses to open the message.
+        private static byte[] MessageInfo(int conv, string sender, int version)
         {
-            return Prefix + Convert.ToBase64String(Seal(key, data, null));
+            return Encoding.UTF8.GetBytes("zypher-msg|" + conv + "|" + sender.ToLowerInvariant() + "|" + version);
         }
 
-        // Text (or a GIF link) -> "ENC1:..." ; null if this device has no key for the chat.
-        public static async Task<string> EncryptTextAsync(int conv, string text)
-        {
-            byte[] key = await GetChatKeyAsync(conv, true);
-            if (key == null)
-                return null;
-            return Encrypt(key, Encoding.UTF8.GetBytes(text));
-        }
-
-        // The same, but only with a key that is already on this device (instant, no questions to the server).
-        // Used for the many small messages of the drawing (Ink.cs).
-        public static string EncryptTextCached(int conv, string text)
-        {
-            byte[] key = CachedKey(conv);
-            if (key == null)
-                return null;
-            return Encrypt(key, Encoding.UTF8.GetBytes(text));
-        }
-
-        // Photo bytes -> "ENC1:..." ; null if no key.
-        public static async Task<string> EncryptBytesAsync(int conv, byte[] data)
+        // Encrypts with the chat's newest key. I am the sender. null if this device has no key for the chat.
+        private static async Task<string> EncryptAsync(int conv, byte[] data)
         {
             byte[] key = await GetChatKeyAsync(conv, true);
-            if (key == null)
+            ChatKeySet keySet = CachedSet(conv);
+            if (key == null || keySet == null)
                 return null;
-            return Encrypt(key, data);
+            int version = keySet.Current;
+
+            byte[] sealedData = Seal(key, data, MessageInfo(conv, UserSession.Username, version));
+
+            // The version goes first (not secret: it only says which key opens the message).
+            byte[] result = new byte[4 + sealedData.Length];
+            Array.Copy(BitConverter.GetBytes(version), 0, result, 0, 4);
+            Array.Copy(sealedData, 0, result, 4, sealedData.Length);
+            return Prefix + Convert.ToBase64String(result);
         }
 
-        // "ENC1:..." -> text. Old messages that were never encrypted come back as they are.
-        // Returns null when it can't be unlocked. Uses the key on this device (load it first with GetChatKeyAsync).
-        public static string DecryptText(int conv, string content)
+        // Text (or a GIF link) -> "ENC2:..." ; null if this device has no key for the chat.
+        public static Task<string> EncryptTextAsync(int conv, string text)
+        {
+            return EncryptAsync(conv, Encoding.UTF8.GetBytes(text));
+        }
+
+        // Photo bytes -> "ENC2:..." ; null if no key.
+        public static Task<string> EncryptBytesAsync(int conv, byte[] data)
+        {
+            return EncryptAsync(conv, data);
+        }
+
+        // "ENC2:..." (or an old "ENC1:...") -> text. Old messages that were never encrypted come back as they are.
+        // sender = who the server says sent it. Returns null when it can't be unlocked.
+        // Uses the keys on this device (load them first with GetChatKeyAsync).
+        public static string DecryptText(int conv, string sender, string content)
         {
             if (!IsEncrypted(content))
                 return content;
-            byte[] plain = DecryptBytes(conv, content);
+            byte[] plain = DecryptBytes(conv, sender, content);
             if (plain == null)
                 return null;
             return Encoding.UTF8.GetString(plain);
         }
 
-        public static byte[] DecryptBytes(int conv, string content)
+        public static byte[] DecryptBytes(int conv, string sender, string content)
         {
             if (!IsEncrypted(content))
                 return null;
-            byte[] key = CachedKey(conv);
-            if (key == null)
-                return null;
             try
             {
-                return Open(key, Convert.FromBase64String(content.Substring(Prefix.Length)), null);
+                int version;
+                byte[] data = Unpack(content, out version);
+                byte[] key = KeyFor(conv, version);
+                if (data == null)
+                    return null;
+                if (key == null)
+                {
+                    ForgetChat(conv);   // a version I don't have yet: ask the server again next time
+                    return null;
+                }
+
+                if (content.StartsWith(OldPrefix))
+                    return Open(key, data, null);   // an old message: no AAD
+                return Open(key, data, MessageInfo(conv, sender, version));
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine(ex);
-                return null;   // a wrong key, or the message was changed
+                return null;   // a wrong key, a wrong chat or sender, or the message was changed
             }
+        }
+
+        // Takes the "ENC2:" or "ENC1:" text apart: returns nonce + tag + encrypted bytes, and which key version it needs.
+        private static byte[] Unpack(string content, out int version)
+        {
+            if (content.StartsWith(OldPrefix))
+            {
+                version = 1;   // before versions existed, every chat had one key = version 1
+                return Convert.FromBase64String(content.Substring(OldPrefix.Length));
+            }
+
+            byte[] all = Convert.FromBase64String(content.Substring(Prefix.Length));
+            if (all.Length < 4 + 28)
+            {
+                version = 0;
+                return null;
+            }
+            version = BitConverter.ToInt32(all, 0);
+            byte[] rest = new byte[all.Length - 4];
+            Array.Copy(all, 4, rest, 0, rest.Length);
+            return rest;
+        }
+
+        // The key of one version of a chat, if this device has it.
+        private static byte[] KeyFor(int conv, int version)
+        {
+            ChatKeySet keySet = CachedSet(conv);
+            if (keySet == null || !keySet.Keys.ContainsKey(version))
+                return null;
+            return keySet.Keys[version];
         }
 
         public static bool HasCachedKey(int conv)
@@ -522,15 +641,25 @@ namespace Zypher
             return CachedKey(conv) != null;
         }
 
-        // True when I HAVE the chat key but the message still fails the AES-GCM check.
-        // That means the saved message was changed (on the server or on the way), or isn't from this chat.
-        public static bool IsTampered(int conv, string content)
+        // True when I HAVE the right key but the message still fails the AES-GCM check.
+        // That means it was changed (on the server or on the way), moved from another chat,
+        // or is shown with the wrong sender.
+        public static bool IsTampered(int conv, string sender, string content)
         {
             if (!IsEncrypted(content))
                 return false;
-            if (!HasCachedKey(conv))
-                return false;
-            return DecryptBytes(conv, content) == null;
+            try
+            {
+                int version;
+                Unpack(content, out version);
+                if (KeyFor(conv, version) == null)
+                    return false;   // I just don't have that key: locked, not changed
+            }
+            catch
+            {
+                return true;        // not even valid base64
+            }
+            return DecryptBytes(conv, sender, content) == null;
         }
     }
 }

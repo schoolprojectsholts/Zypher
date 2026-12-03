@@ -8,8 +8,8 @@ namespace ZypherServer
 {
     // Reminders inside a chat ("remind me / remind everyone about this message at 18:30").
     //
-    //   REMIND|chat|dueUnixSeconds|everyone(0/1)|ENC1:...   ->  OK|howManyPeople
-    //   sent when it is time:  RMD|chat|id|createdBy|ENC1:...
+    //   REMIND|chat|dueUnixSeconds|everyone(0/1)|ENC2:...   ->  OK|howManyPeople
+    //   sent when it is time:  RMD|chat|id|createdBy|ENC2:...
     //
     // The text is encrypted by the app, so the server knows WHEN to remind, but not WHAT about.
     //
@@ -80,7 +80,7 @@ namespace ZypherServer
             }
         }
 
-        // REMIND|chat|dueUnixSeconds|everyone|ENC1:...
+        // REMIND|chat|dueUnixSeconds|everyone|ENC2:...
         internal static async Task<string> AddReminderAsync(string username, string line)
         {
             string[] p = line.Split('|', 5);
@@ -94,8 +94,11 @@ namespace ZypherServer
 
             bool everyone = p[3] == "1";
             string payload = p[4];
-            if (!payload.StartsWith("ENC1:") || payload.Length > 4000)
+            if (!Program.IsSealed(payload) || payload.Length > 4000)
                 return "ERR|Bad reminder";
+            string keyProblem = await Program.CheckKeyVersionAsync(username, convId, payload);
+            if (keyProblem != null)
+                return "ERR|" + keyProblem;
 
             // Allowed: from a minute ago (clocks are never exactly equal) up to one year from now.
             long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();

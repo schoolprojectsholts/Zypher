@@ -221,7 +221,7 @@ namespace Zypher
 
         // =================== REMINDERS ===================
 
-        // RMD|chat|id|createdBy|ENC1:...   A reminder is due: unlock its text with the chat key and show it.
+        // RMD|chat|id|createdBy|ENC2:...   A reminder is due: unlock its text with the chat key and show it.
         private async Task ShowReminderAsync(string line)
         {
             string[] f = line.Split('|', 5);
@@ -233,7 +233,7 @@ namespace Zypher
             try
             {
                 await ChatCrypto.GetChatKeyAsync(conv, false);   // the chat may not have been opened yet
-                text = ChatCrypto.DecryptText(conv, f[4]);
+                text = ChatCrypto.DecryptText(conv, f[3], f[4]);   // f[3] = who wrote the reminder
             }
             catch (Exception ex)
             {

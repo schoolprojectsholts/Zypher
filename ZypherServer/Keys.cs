@@ -18,9 +18,15 @@ namespace ZypherServer
     //   PUBKEYS|user1,user2                      -> PUBKEYS|user<TAB>publicKey  (one per line)
     //   CONTACTKEYS                              -> PUBKEYS|user<TAB>publicKey  of everyone I share a chat with
     //                                               (the app keeps them to check nearby apps in LAN mode, LocalNet.cs)
-    //   GETKEY|chat                              -> WRAPPED|wrappedBy<TAB>wrapperPublicKey<TAB>wrappedKey   or   NOKEY
-    //   KEYINFO|chat                             -> KEYINFO|user<TAB>publicKey<TAB>hasKey(0/1)  (one per line)
-    //   SETKEYS|chat|user:wrapped,user:wrapped   -> OK   (the members who got a key are told: KEYS|chat)
+    //   GETKEY|chat                              -> WRAPPED|currentVersion  + one line per version I have:
+    //                                               version<TAB>wrappedBy<TAB>wrapperPublicKey<TAB>wrappedKey
+    //   KEYINFO|chat                             -> KEYINFO|user<TAB>publicKey<TAB>hasKey(0/1)  (one per line, current version)
+    //   SETKEYS|chat|version|user:wrapped,...    -> OK   (the members who got a key are told: KEYS|chat)
+    //
+    // Key versions: every chat starts with key version 1. When somebody leaves a group, the version goes up
+    // by one (conversations.key_version), the remaining members are told KEYS|chat, and the first of them
+    // to send makes a new key. The one who left never gets it, so they can't read anything new.
+    // Old versions stay, so the members can still read the old messages.
     internal partial class Program
     {
         // Only one SETKEYS at a time, so two phones can't create two different keys for the same chat.
@@ -37,11 +43,19 @@ namespace ZypherServer
                 await Database.RunSqlAsync(conn, @"CREATE TABLE IF NOT EXISTS chat_keys (
                     conversation_id INT NOT NULL,
                     username VARCHAR(20) NOT NULL,
+                    key_version INT NOT NULL DEFAULT 1,
                     wrapped_by VARCHAR(20) NOT NULL,
                     wrapper_pub VARCHAR(400) NOT NULL,
                     wrapped_key VARCHAR(400) NOT NULL,
-                    PRIMARY KEY (conversation_id, username)
+                    PRIMARY KEY (conversation_id, username, key_version)
                 );");
+
+                // A table from before key versions: add the column (old keys = version 1)
+                // and let one person have one row PER VERSION.
+                bool added = await Database.AddColumnIfMissingAsync(conn, "chat_keys", "key_version", "INT NOT NULL DEFAULT 1");
+                if (added)
+                    await Database.RunSqlAsync(conn, "ALTER TABLE chat_keys DROP PRIMARY KEY, ADD PRIMARY KEY (conversation_id, username, key_version);");
+                await Database.AddColumnIfMissingAsync(conn, "conversations", "key_version", "INT NOT NULL DEFAULT 1");
             }
             catch (Exception ex)
             {
@@ -195,7 +209,68 @@ namespace ZypherServer
             return "PUBKEYS|" + string.Join("\n", rows);
         }
 
-        // GETKEY|chat -> my locked copy of the chat key.
+        // =================== KEY VERSIONS ===================
+
+        // The key version that new messages of this chat must use.
+        internal static async Task<int> CurrentKeyVersionAsync(MySqlConnection conn, int convId)
+        {
+            using (MySqlCommand cmd = new MySqlCommand("SELECT key_version FROM conversations WHERE id=@c;", conn))
+            {
+                cmd.Parameters.AddWithValue("@c", convId);
+                object value = await cmd.ExecuteScalarAsync();
+                if (value == null || value == DBNull.Value)
+                    return 1;
+                return Convert.ToInt32(value);
+            }
+        }
+
+        // New messages must be "ENC2:..." (encrypted by the app, with the chat and sender sealed in - see ChatCrypto.cs).
+        internal static bool IsSealed(string content)
+        {
+            return content != null && content.StartsWith("ENC2:");
+        }
+
+        // Which key version an "ENC2:" message was locked with: its first 4 bytes. (The server can read this
+        // number - it isn't secret - but not the message.) -1 if it isn't a valid ENC2 message.
+        internal static int KeyVersionOf(string content)
+        {
+            if (!IsSealed(content))
+                return -1;
+            try
+            {
+                byte[] bytes = Convert.FromBase64String(content.Substring(5));
+                if (bytes.Length < 4 + 28)
+                    return -1;
+                return BitConverter.ToInt32(bytes, 0);
+            }
+            catch
+            {
+                return -1;
+            }
+        }
+
+        // Checks that a new message uses the chat's CURRENT key. Returns null if it is OK, or why not.
+        // If somebody left the group a moment ago, the sender's app may still have the old key:
+        // it is told KEYS|chat (= "ask for the new key"), and the message is refused.
+        internal static async Task<string> CheckKeyVersionAsync(string username, int convId, string content)
+        {
+            int version = KeyVersionOf(content);
+            if (version < 1)
+                return "The message is not encrypted correctly";
+
+            int current;
+            using (MySqlConnection conn = await Database.OpenAsync())
+            {
+                current = await CurrentKeyVersionAsync(conn, convId);
+            }
+            if (version == current)
+                return null;
+
+            await NotifyAsync(username, "KEYS|" + convId);
+            return "The chat's key changed (someone left the group). Send it again";
+        }
+
+        // GETKEY|chat -> the current version, and my locked copy of every key version I have.
         private static async Task<string> GetChatKeyAsync(string username, int convId)
         {
             using (MySqlConnection conn = await Database.OpenAsync())
@@ -204,28 +279,32 @@ namespace ZypherServer
                 if (!ChatService.IsMember(members, username))
                     return "ERR|Chat not found";
 
+                int current = await CurrentKeyVersionAsync(conn, convId);
+                string reply = "WRAPPED|" + current;
                 using (MySqlCommand cmd = new MySqlCommand(
-                    "SELECT wrapped_by, wrapper_pub, wrapped_key FROM chat_keys WHERE conversation_id=@c AND username=@u;", conn))
+                    "SELECT key_version, wrapped_by, wrapper_pub, wrapped_key FROM chat_keys " +
+                    "WHERE conversation_id=@c AND username=@u ORDER BY key_version;", conn))
                 {
                     cmd.Parameters.AddWithValue("@c", convId);
                     cmd.Parameters.AddWithValue("@u", username);
                     using (MySqlDataReader r = await cmd.ExecuteReaderAsync())
                     {
-                        if (!await r.ReadAsync())
-                            return "NOKEY";
-                        return "WRAPPED|" + r.GetString(0) + "\t" + r.GetString(1) + "\t" + r.GetString(2);
+                        while (await r.ReadAsync())
+                            reply = reply + "\n" + r.GetInt32(0) + "\t" + r.GetString(1) + "\t" + r.GetString(2) + "\t" + r.GetString(3);
                     }
                 }
+                return reply;
             }
         }
 
-        // The members of a chat who already have a locked copy of its key.
-        private static async Task<List<string>> UsersWithKeyAsync(MySqlConnection conn, int convId)
+        // The members of a chat who already have a locked copy of this version of its key.
+        private static async Task<List<string>> UsersWithKeyAsync(MySqlConnection conn, int convId, int version)
         {
             List<string> have = new List<string>();
-            using (MySqlCommand cmd = new MySqlCommand("SELECT username FROM chat_keys WHERE conversation_id=@c;", conn))
+            using (MySqlCommand cmd = new MySqlCommand("SELECT username FROM chat_keys WHERE conversation_id=@c AND key_version=@v;", conn))
             {
                 cmd.Parameters.AddWithValue("@c", convId);
+                cmd.Parameters.AddWithValue("@v", version);
                 using (MySqlDataReader r = await cmd.ExecuteReaderAsync())
                 {
                     while (await r.ReadAsync())
@@ -244,7 +323,8 @@ namespace ZypherServer
                 if (!ChatService.IsMember(members, username))
                     return "ERR|Chat not found";
 
-                List<string> haveKey = await UsersWithKeyAsync(conn, convId);
+                int current = await CurrentKeyVersionAsync(conn, convId);
+                List<string> haveKey = await UsersWithKeyAsync(conn, convId, current);
 
                 List<string> rows = new List<string>();
                 foreach (string member in members)
@@ -263,8 +343,9 @@ namespace ZypherServer
             }
         }
 
-        // SETKEYS|chat|user:wrapped,user:wrapped
-        // Allowed when the chat has no keys yet (the first member creates the key) or when you hold the key yourself.
+        // SETKEYS|chat|version|user:wrapped,user:wrapped
+        // Only for the chat's current version. Allowed when nobody has that version yet (the first member
+        // creates the key) or when you hold that version yourself.
         // A user who already has a key is never overwritten (INSERT IGNORE).
         private static async Task<string> SetChatKeysAsync(string username, int convId, string data)
         {
@@ -272,10 +353,16 @@ namespace ZypherServer
             List<string> told = new List<string>();
             string reply;
 
+            // "version|user:wrapped,..."
+            string[] parts = data.Split('|', 2);
+            int version;
+            if (parts.Length != 2 || !int.TryParse(parts[0], out version))
+                return "ERR|Bad keys";
+
             await KeyLock.WaitAsync();
             try
             {
-                reply = await SaveChatKeysAsync(username, convId, data, told);
+                reply = await SaveChatKeysAsync(username, convId, version, parts[1], told);
             }
             finally
             {
@@ -290,7 +377,7 @@ namespace ZypherServer
         }
 
         // The work of SETKEYS. Runs while holding KeyLock, so it only talks to the database.
-        private static async Task<string> SaveChatKeysAsync(string username, int convId, string data, List<string> told)
+        private static async Task<string> SaveChatKeysAsync(string username, int convId, int version, string data, List<string> told)
         {
             using (MySqlConnection conn = await Database.OpenAsync())
             {
@@ -298,7 +385,12 @@ namespace ZypherServer
                 if (!ChatService.IsMember(members, username))
                     return "ERR|Chat not found";
 
-                List<string> have = await UsersWithKeyAsync(conn, convId);
+                // Only the newest version can get keys (never an old one that the person who left also knows).
+                int current = await CurrentKeyVersionAsync(conn, convId);
+                if (version != current)
+                    return "ERR|The chat's key changed, try again";
+
+                List<string> have = await UsersWithKeyAsync(conn, convId, version);
                 bool chatHasNoKeys = have.Count == 0;
                 bool iHaveKey = ChatService.IsMember(have, username);
                 if (!chatHasNoKeys && !iHaveKey)
@@ -329,10 +421,11 @@ namespace ZypherServer
                         continue;
 
                     using (MySqlCommand ins = new MySqlCommand(
-                        "INSERT IGNORE INTO chat_keys (conversation_id, username, wrapped_by, wrapper_pub, wrapped_key) " +
-                        "VALUES (@c,@u,@w,@p,@k);", conn))
+                        "INSERT IGNORE INTO chat_keys (conversation_id, username, key_version, wrapped_by, wrapper_pub, wrapped_key) " +
+                        "VALUES (@c,@u,@v,@w,@p,@k);", conn))
                     {
                         ins.Parameters.AddWithValue("@c", convId);
+                        ins.Parameters.AddWithValue("@v", version);
                         ins.Parameters.AddWithValue("@u", member);
                         ins.Parameters.AddWithValue("@w", username);
                         ins.Parameters.AddWithValue("@p", myPub);

@@ -341,7 +341,7 @@ namespace Zypher
             else if (ChatCrypto.IsEncrypted(content))
             {
                 await ChatCrypto.GetChatKeyAsync(chatId, false);
-                string plain = ChatCrypto.DecryptText(chatId, content);
+                string plain = ChatCrypto.DecryptText(chatId, sender, content);
                 if (plain == null)
                     what = "🔒 Encrypted message";
                 else

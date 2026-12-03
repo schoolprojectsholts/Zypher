@@ -183,6 +183,15 @@ namespace Zypher
 
         private void DeliverChatLine(string line)
         {
+            // KEYS|chat : this chat's keys changed (a member left, or somebody gave me a key).
+            // Ask the server again before the next message is encrypted, so the old key is never used.
+            if (line.StartsWith("KEYS|"))
+            {
+                int conv;
+                if (int.TryParse(line.Substring(5), out conv))
+                    ChatCrypto.ForgetChat(conv);
+            }
+
             lock (chatLock)
             {
                 if (chatHandler == null)

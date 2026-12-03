@@ -114,10 +114,10 @@ namespace ZypherServer
             return convId;
         }
 
-        // An encrypted photo arrives as "ENC1:" + base64. Returns its bytes, or null if it is not OK.
+        // An encrypted photo arrives as "ENC2:" + base64. Returns its bytes, or null if it is not OK.
         private static byte[] ReadEncryptedPhoto(string data)
         {
-            if (!data.StartsWith("ENC1:"))
+            if (!Program.IsSealed(data))
                 return null;
 
             byte[] bytes;
@@ -145,7 +145,7 @@ namespace ZypherServer
             await Program.NotifyAsync(username, "SENDERR|" + convId + "|" + reason);
         }
 
-        // MSG|chat|ENC1:...
+        // MSG|chat|ENC2:...
         internal static async Task SendTextAsync(string username, string line)
         {
             string[] p = line.Split('|', 3);
@@ -153,11 +153,17 @@ namespace ZypherServer
             if (convId == -1 || p.Length < 3)
                 return;
 
-            // Messages arrive already encrypted by the sender's app ("ENC1:..."). The server cannot read them.
+            // Messages arrive already encrypted by the sender's app ("ENC2:..."). The server cannot read them.
             string text = p[2];
-            if (!text.StartsWith("ENC1:") || text.Length > 24000)
+            if (!Program.IsSealed(text) || text.Length > 24000)
             {
                 await SendFailedAsync(username, convId, "The message is not encrypted or is too long");
+                return;
+            }
+            string keyProblem = await Program.CheckKeyVersionAsync(username, convId, text);
+            if (keyProblem != null)
+            {
+                await SendFailedAsync(username, convId, keyProblem);
                 return;
             }
 
@@ -202,6 +208,12 @@ namespace ZypherServer
                 await SendFailedAsync(username, convId, "The photo is not encrypted or is too big");
                 return null;
             }
+            string keyProblem = await Program.CheckKeyVersionAsync(username, convId, data);
+            if (keyProblem != null)
+            {
+                await SendFailedAsync(username, convId, keyProblem);
+                return null;
+            }
 
             List<string> members = null;
             bool isMember = false;
@@ -213,9 +225,9 @@ namespace ZypherServer
                     isMember = IsMember(members, username);
                     if (isMember)
                     {
-                        // The scrambled bytes are saved as they are (.enc). Only the apps can unlock them.
+                        // The scrambled bytes are saved as they are (.enc2 = an "ENC2:" photo). Only the apps can unlock them.
                         Directory.CreateDirectory(Program.ImageFolder);
-                        string fileName = Guid.NewGuid().ToString("N") + ".enc";
+                        string fileName = Guid.NewGuid().ToString("N") + ".enc2";
                         await File.WriteAllBytesAsync(Path.Combine(Program.ImageFolder, fileName), bytes);
                         newId[0] = await InsertMessageAsync(conn, convId, username, fileName, kind);
                     }
@@ -237,7 +249,7 @@ namespace ZypherServer
             return members;
         }
 
-        // IMG|chat|ENC1:base64
+        // IMG|chat|ENC2:base64
         internal static async Task SendImageMessageAsync(string username, string line)
         {
             string[] p = line.Split('|', 3);
@@ -253,7 +265,7 @@ namespace ZypherServer
             await BroadcastAsync(members, "IMG|" + convId + "|" + newId[0] + "|" + username + "|" + p[2]);
         }
 
-        // IMGONCE|chat|ENC1:base64 : a photo that each receiver can open only once.
+        // IMGONCE|chat|ENC2:base64 : a photo that each receiver can open only once.
         internal static async Task SendOnceMessageAsync(string username, string line)
         {
             string[] p = line.Split('|', 3);
@@ -270,7 +282,7 @@ namespace ZypherServer
             await BroadcastAsync(members, "ONCE|" + convId + "|" + newId[0] + "|" + username + "|pending");
         }
 
-        // GIF|chat|ENC1:...   (the GIPHY link is encrypted too; the receiving app checks it)
+        // GIF|chat|ENC2:...   (the GIPHY link is encrypted too; the receiving app checks it)
         internal static async Task SendGifMessageAsync(string username, string line)
         {
             string[] p = line.Split('|', 3);
@@ -279,9 +291,15 @@ namespace ZypherServer
                 return;
 
             string gifUrl = p[2].Trim();
-            if (!gifUrl.StartsWith("ENC1:") || gifUrl.Length > 2000)
+            if (!Program.IsSealed(gifUrl) || gifUrl.Length > 2000)
             {
                 await SendFailedAsync(username, convId, "The GIF is not encrypted or is too long");
+                return;
+            }
+            string keyProblem = await Program.CheckKeyVersionAsync(username, convId, gifUrl);
+            if (keyProblem != null)
+            {
+                await SendFailedAsync(username, convId, keyProblem);
                 return;
             }
 
@@ -682,16 +700,29 @@ namespace ZypherServer
 
                 if (members.Count > 1)
                 {
-                    // Both together (a transaction): never "left the group but still has its key".
+                    // All together (a transaction): never "left the group but still has its key".
+                    // The key version goes up: the group will get a NEW key that the one who left never sees,
+                    // so they can't read anything written after they left (key rotation).
                     using (MySqlTransaction tx = await conn.BeginTransactionAsync())
                     {
                         await RunChatSqlAsync(conn, "DELETE FROM conversation_members WHERE conversation_id=@c AND username=@u;", convId, username);
                         await RunChatSqlAsync(conn, "DELETE FROM chat_keys WHERE conversation_id=@c AND username=@u;", convId, username);
+                        await RunChatSqlAsync(conn, "UPDATE conversations SET key_version = key_version + 1 WHERE id=@c;", convId, username);
                         await tx.CommitAsync();
                     }
-                    Console.WriteLine("[" + username + "] left group " + convId);
-                    return "OK";
+                    Console.WriteLine("[" + username + "] left group " + convId + " (the group gets a new key)");
                 }
+                else
+                {
+                    members = null;
+                }
+            }
+
+            if (members != null)
+            {
+                // Tell the others: forget the old key, the next message needs the new one.
+                await BroadcastToOthersAsync(members, username, "KEYS|" + convId);
+                return "OK";
             }
 
             // I was the last member: delete the whole group.
@@ -929,7 +960,7 @@ namespace ZypherServer
                 string data;
                 try
                 {
-                    data = "ENC1:" + Convert.ToBase64String(await File.ReadAllBytesAsync(path));
+                    data = Message.PhotoPrefix(path) + Convert.ToBase64String(await File.ReadAllBytesAsync(path));
                 }
                 catch (IOException)
                 {
@@ -1013,7 +1044,7 @@ namespace ZypherServer
                             if (kind == "text" && !r.IsDBNull(5))
                             {
                                 content = r.GetString(5);
-                                if (content.StartsWith("ENC1:"))
+                                if (content.StartsWith("ENC1:") || content.StartsWith("ENC2:"))
                                 {
                                     if (content.Length > 2000)
                                         content = "";            // too long for a preview

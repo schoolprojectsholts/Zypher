@@ -7,7 +7,7 @@ namespace ZypherServer
 {
     // Polls ("Where do we meet? A / B / C").
     //
-    //   POLL|chat|ENC1:...              -> OK      everybody gets  POLL|chat|id|sender|ENC1:...
+    //   POLL|chat|ENC2:...              -> OK      everybody gets  POLL|chat|id|sender|ENC2:...
     //   VOTE|chat|pollId|choice         -> OK      everybody gets  PVOTE|chat|pollId|user|choice
     //
     // The question and the answers are encrypted by the app. The server only sees
@@ -27,7 +27,7 @@ namespace ZypherServer
                 );");
         }
 
-        // POLL|chat|ENC1:...   (the poll is saved like a message, with kind = 'poll')
+        // POLL|chat|ENC2:...   (the poll is saved like a message, with kind = 'poll')
         private static async Task<string> CreatePollAsync(string username, string line)
         {
             string[] p = line.Split('|', 3);
@@ -36,8 +36,11 @@ namespace ZypherServer
                 return "ERR|Chat not found";
 
             string content = p[2];
-            if (!content.StartsWith("ENC1:") || content.Length > 8000)
+            if (!IsSealed(content) || content.Length > 8000)
                 return "ERR|Bad poll";
+            string keyProblem = await CheckKeyVersionAsync(username, convId, content);
+            if (keyProblem != null)
+                return "ERR|" + keyProblem;
 
             using (MySqlConnection conn = await Database.OpenAsync())
             {

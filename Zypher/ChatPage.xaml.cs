@@ -1079,10 +1079,11 @@ namespace Zypher
                 photo.MarkOpened();
         }
 
-        // KEYS|chat : somebody locked a copy of this chat's key for me. Load the chat again with it.
+        // KEYS|chat : somebody locked a copy of this chat's key for me, or the group got a new key
+        // (somebody left). Load the chat again, so the new key is fetched and every message can be opened.
         private void OnKeysLine(string[] parts)
         {
-            if (IsThisChat(parts, 2) && !ChatCrypto.HasCachedKey(conversationId))
+            if (IsThisChat(parts, 2))
             {
                 Task reload = ReloadChatAsync();
             }
@@ -1097,14 +1098,14 @@ namespace Zypher
             }
         }
 
-        // POLL|chat|id|sender|ENC1:...
+        // POLL|chat|id|sender|ENC2:...
         private void OnPollLine(string[] parts)
         {
             long id;
             if (!IsThisChat(parts, 5) || !long.TryParse(parts[2], out id) || polls.ContainsKey(id))
                 return;
 
-            string plain = ChatCrypto.DecryptText(conversationId, parts[4]);
+            string plain = ChatCrypto.DecryptText(conversationId, parts[3], parts[4]);
             if (plain == null)
             {
                 AddItem(new TextMessage(parts[3], id, LockedText));
@@ -1128,14 +1129,14 @@ namespace Zypher
         }
 
         // What to show when a message can't be unlocked.
-        private string CantUnlockText(string content)
+        private string CantUnlockText(string sender, string content)
         {
-            if (ChatCrypto.IsTampered(conversationId, content))
+            if (ChatCrypto.IsTampered(conversationId, sender, content))
                 return TamperedText;
             return LockedText;
         }
 
-        // MSG|chat|id|sender|ENC1:...   (HIST = the same, from the history)
+        // MSG|chat|id|sender|ENC2:...   (HIST = the same, from the history)
         private void OnTextLine(string[] parts, bool live)
         {
             long id;
@@ -1153,9 +1154,9 @@ namespace Zypher
                 return;
             }
 
-            string plain = ChatCrypto.DecryptText(conversationId, content);
+            string plain = ChatCrypto.DecryptText(conversationId, sender, content);
             if (plain == null)
-                plain = CantUnlockText(content);
+                plain = CantUnlockText(sender, content);
 
             TextMessage item = new TextMessage(sender, id, plain);
             byCipher[content] = item;
@@ -1164,7 +1165,7 @@ namespace Zypher
                 ReadNewMessage();
         }
 
-        // IMG|chat|id|sender|ENC1:...   (the photo's bytes, encrypted)
+        // IMG|chat|id|sender|ENC2:...   (the photo's bytes, encrypted)
         private void OnPhotoLine(string[] parts, bool live)
         {
             long id;
@@ -1176,7 +1177,7 @@ namespace Zypher
             byte[] bytes = null;
             if (ChatCrypto.IsEncrypted(content))
             {
-                bytes = ChatCrypto.DecryptBytes(conversationId, content);
+                bytes = ChatCrypto.DecryptBytes(conversationId, sender, content);
             }
             else
             {
@@ -1192,7 +1193,7 @@ namespace Zypher
 
             ChatItem item;
             if (bytes == null)
-                item = new TextMessage(sender, id, CantUnlockText(content));
+                item = new TextMessage(sender, id, CantUnlockText(sender, content));
             else
                 item = new PhotoMessage(sender, id, ChatItem.PictureFromBytes(bytes));
 
@@ -1201,7 +1202,7 @@ namespace Zypher
                 ReadNewMessage();
         }
 
-        // GIF|chat|id|sender|ENC1:...   (the GIPHY link, encrypted)
+        // GIF|chat|id|sender|ENC2:...   (the GIPHY link, encrypted)
         private void OnGifLine(string[] parts, bool live)
         {
             long id;
@@ -1211,10 +1212,10 @@ namespace Zypher
             string content = parts[4];
 
             ChatItem item;
-            string url = ChatCrypto.DecryptText(conversationId, content);
+            string url = ChatCrypto.DecryptText(conversationId, sender, content);
             if (url == null)
             {
-                item = new TextMessage(sender, id, CantUnlockText(content));
+                item = new TextMessage(sender, id, CantUnlockText(sender, content));
             }
             else
             {
@@ -1315,7 +1316,7 @@ namespace Zypher
                     return;
                 }
 
-                byte[] bytes = ChatCrypto.DecryptBytes(conversationId, reply.Substring(9));
+                byte[] bytes = ChatCrypto.DecryptBytes(conversationId, item.Username, reply.Substring(9));
                 if (bytes == null)
                 {
                     AddItem(new SystemMessage("This photo can't be unlocked on this device."));

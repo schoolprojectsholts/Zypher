@@ -38,7 +38,7 @@ namespace ZypherServer
 
         // The line the app gets for this message when it opens the chat:
         //   HIST|chat|id|sender|text        HISTGIF|...|link        HISTPOLL|...|poll
-        //   HISTIMG|...|ENC1:photo          HISTONCE|...|pending/opened
+        //   HISTIMG|...|ENC2:photo          HISTONCE|...|pending/opened
         // imageFolder = where the photo files are kept.
         public string ToHistoryLine(string imageFolder)
         {
@@ -61,13 +61,20 @@ namespace ZypherServer
                 if (!File.Exists(path))
                     return "HIST|" + start + "[photo no longer available]";
 
-                // New photos are encrypted (.enc). Very old ones are plain JPEG files.
-                string prefix = "";
-                if (path.EndsWith(".enc"))
-                    prefix = "ENC1:";
-                return "HISTIMG|" + start + prefix + Convert.ToBase64String(File.ReadAllBytes(path));
+                return "HISTIMG|" + start + PhotoPrefix(path) + Convert.ToBase64String(File.ReadAllBytes(path));
             }
             return "HIST|" + start + Content;
+        }
+
+        // How the bytes of a saved photo file must be labelled for the app:
+        //   .enc2 = "ENC2:" (new: with key version and AAD)   .enc = "ENC1:" (older)   anything else = a very old plain JPEG
+        public static string PhotoPrefix(string path)
+        {
+            if (path.EndsWith(".enc2"))
+                return "ENC2:";
+            if (path.EndsWith(".enc"))
+                return "ENC1:";
+            return "";
         }
 
         public override string ToString()
