@@ -42,6 +42,7 @@ The real passwords and keys are **never** in the code or on GitHub. The server r
 |---|---|---|
 | `DbUser`, `DbPassword` | The database user from step 2 | The server stops with a message |
 | `CertPassword` | Any long password you choose – it locks `server.pfx` | The server stops with a message |
+| `CodeSecret` | At least 16 random characters – the key for the email codes' HMAC | The server stops with a message |
 | `SmtpUser`, `SmtpPass`, `FromAddress` | A Gmail address and its **App password** (Google account → Security → App passwords) – sends the sign-up and password-reset codes | No emails: sign-up / reset can't be completed |
 | `GiphyApiKey` | A free key from developers.giphy.com | GIF search is off |
 | `GoogleClientId`, `GoogleClientSecret` | A Google OAuth client (type **Desktop app**) – the button is shown on Windows only | "Sign in with Google" is off |

@@ -92,6 +92,13 @@ namespace Zypher
         private static Dictionary<string, string> contactKeys =             // user -> public key (from CONTACTKEYS)
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
+        // Limits, so a stranger on the same network can't open endless connections to my app.
+        private const int MaxPeers = 20;            // apps connected to me at the same time
+        private const int MaxGreetings = 10;        // connections that didn't finish the greeting yet
+        private const int PingEverySeconds = 30;    // I say PING this often, so a quiet but alive app isn't dropped
+        private const int PeerTimeoutSeconds = 90;  // nothing at all for this long = the other app is gone
+        private static int greetings;               // how many greetings are running now (inside lock gate)
+
         private static Socket listener;
         private static int myPort;
         private static CancellationTokenSource stop;
@@ -155,6 +162,7 @@ namespace Zypher
             {
                 Task accepting = AcceptLoopAsync(listener, stop.Token);   // runs in the background
             }
+            Task pinging = PingLoopAsync(stop.Token);
 
             UserSession.Connection.Disconnected += OnServerLost;
             Task loading = LoadContactKeysAsync();   // while the server is still here
@@ -674,6 +682,21 @@ namespace Zypher
                 {
                     return;   // stopped
                 }
+
+                // Too many apps already? Close the new one right away, before reading anything from it.
+                bool allowed;
+                lock (gate)
+                {
+                    allowed = greetings < MaxGreetings && peers.Count < MaxPeers;
+                    if (allowed)
+                        greetings = greetings + 1;
+                }
+                if (!allowed)
+                {
+                    System.Diagnostics.Debug.WriteLine("[LocalNet] too many connections, one was refused");
+                    Close(socket);
+                    continue;
+                }
                 Task greeting = GreetAsync(socket, token);
             }
         }
@@ -747,6 +770,13 @@ namespace Zypher
             {
                 Close(socket);
             }
+            finally
+            {
+                lock (gate)
+                {
+                    greetings = greetings - 1;   // this greeting is over (it worked or not)
+                }
+            }
         }
 
         // =================== CONNECTED APPS ===================
@@ -767,6 +797,11 @@ namespace Zypher
                     Close(socket);   // already connected (the other way round)
                     return;
                 }
+                if (peers.Count >= MaxPeers)
+                {
+                    Close(socket);   // full
+                    return;
+                }
                 peers[user] = peer;
             }
             RaiseStateChanged();
@@ -779,9 +814,18 @@ namespace Zypher
             {
                 while (true)
                 {
-                    string line = await ReadMessageAsync(peer.Socket, CancellationToken.None);
+                    // An app that sends nothing (not even PING) for 90 seconds is dropped,
+                    // so a dead or stuck connection doesn't stay open forever.
+                    string line;
+                    using (CancellationTokenSource wait = new CancellationTokenSource())
+                    {
+                        wait.CancelAfter(PeerTimeoutSeconds * 1000);
+                        line = await ReadMessageAsync(peer.Socket, wait.Token);
+                    }
                     if (line == null)
                         break;
+                    if (line == "PING")
+                        continue;   // only "I'm still here"
 
                     // PMSG|chat|number|ENC1:...|code
                     // The sender is the app on the other end, which proved who it is in the greeting.
@@ -824,6 +868,31 @@ namespace Zypher
                 }
                 Close(peer.Socket);
                 RaiseStateChanged();
+            }
+        }
+
+        // Every 30 seconds: PING to every connected app, so it knows I'm still here.
+        private static async Task PingLoopAsync(CancellationToken token)
+        {
+            while (!token.IsCancellationRequested)
+            {
+                try
+                {
+                    await Task.Delay(PingEverySeconds * 1000, token);
+                }
+                catch
+                {
+                    return;   // stopped
+                }
+
+                List<Peer> list = new List<Peer>();
+                lock (gate)
+                {
+                    foreach (Peer p in peers.Values)
+                        list.Add(p);
+                }
+                foreach (Peer p in list)
+                    SendToPeer(p, "PING");
             }
         }
 

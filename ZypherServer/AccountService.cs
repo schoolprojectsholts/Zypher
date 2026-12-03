@@ -11,11 +11,33 @@ namespace ZypherServer
     //
     // Passwords: the app sends a SHA-256 of the password; here it is hashed AGAIN with a random salt
     // (PBKDF2, 100,000 rounds) before it is stored, so a copy of the database doesn't reveal passwords.
-    // Email codes: 6 digits, only their hash is stored, valid for CodeMinutes, at most MaxCodeTries guesses.
+    // Email codes: 6 digits, valid for CodeMinutes, at most MaxCodeTries guesses. Only an HMAC of the code is
+    // stored, made with a secret key from secrets.txt (CodeSecret): a 6-digit code has only a million
+    // possibilities, so a plain SHA-256 in a stolen database could be reversed in a second by trying them
+    // all. Without the secret key, the stored values are useless.
     internal static class AccountService
     {
         public const int CodeMinutes = 10;      // how long a code stays valid
         private const int MaxCodeTries = 5;     // wrong guesses allowed per code
+
+        private static byte[] codeKey;          // the secret key for the codes' HMAC (from CodeSecret)
+
+        // Called once at start-up with CodeSecret from secrets.txt. False = missing or too short (the server stops).
+        public static bool Configure(string codeSecret)
+        {
+            if (string.IsNullOrEmpty(codeSecret) || codeSecret.Length < 16)
+                return false;
+            codeKey = Encoding.UTF8.GetBytes(codeSecret);
+            return true;
+        }
+
+        // What is stored for a code: HMAC-SHA256(secret key, "account|purpose|code") in hex.
+        // The account and the purpose are inside too, so a code only fits the account and the action it was made for.
+        private static string CodeHash(int accountId, string purpose, string code)
+        {
+            byte[] mac = HMACSHA256.HashData(codeKey, Encoding.UTF8.GetBytes(accountId + "|" + purpose + "|" + code));
+            return Convert.ToHexString(mac);
+        }
 
         // =================== PASSWORDS & CODES ===================
 
@@ -63,7 +85,7 @@ namespace ZypherServer
             {
                 ins.Parameters.AddWithValue("@a", accountId);
                 ins.Parameters.AddWithValue("@p", purpose);
-                ins.Parameters.AddWithValue("@h", Sha256Hex(code));
+                ins.Parameters.AddWithValue("@h", CodeHash(accountId, purpose, code));
                 ins.Parameters.AddWithValue("@e", DateTime.UtcNow.AddMinutes(CodeMinutes));
                 await ins.ExecuteNonQueryAsync();
             }
@@ -100,7 +122,10 @@ namespace ZypherServer
                 return false;
             }
 
-            if (codeHash == Sha256Hex(code))
+            // FixedTimeEquals takes the same time whether the first or the last letter is wrong.
+            bool same = CryptographicOperations.FixedTimeEquals(
+                Encoding.ASCII.GetBytes(codeHash), Encoding.ASCII.GetBytes(CodeHash(accountId, purpose, code)));
+            if (same)
             {
                 await DeleteCodeAsync(conn, codeId);
                 return true;

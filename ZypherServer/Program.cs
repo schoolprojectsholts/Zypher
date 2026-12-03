@@ -123,6 +123,14 @@ namespace ZypherServer
                 Console.ReadLine();
                 return;
             }
+            if (!AccountService.Configure(Secret("CodeSecret")))
+            {
+                Console.WriteLine("[SERVER] CodeSecret is missing in secrets.txt, or shorter than 16 characters.");
+                Console.WriteLine("[SERVER] Add it (see secrets.example.txt) and start the server again.");
+                Console.WriteLine("Press Enter to close.");
+                Console.ReadLine();
+                return;
+            }
             await InitDatabaseAsync();
             if (!LoadCertificate())                     // the TLS certificate (Net.cs)
             {
