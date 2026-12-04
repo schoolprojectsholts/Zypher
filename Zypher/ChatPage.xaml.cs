@@ -807,6 +807,7 @@ namespace Zypher
                 byte[] key = await ChatCrypto.GetChatKeyAsync(conversationId, true);
                 if (key == null)
                     AddItem(new SystemMessage("Waiting for the encryption key. It arrives as soon as another member opens this chat."));
+                ShowKeyWarnings();
 
                 // OPEN|chat -> "OK|members|timer"
                 string reply = await UserSession.Connection.RequestAsync("OPEN|" + conversationId);
@@ -1721,7 +1722,7 @@ namespace Zypher
         // The three-dots button at the top right: the themed pop-up menu (Sheet.cs).
         private async void OnMenuClicked(object sender, EventArgs e)
         {
-            const int MenuPoll = 0, MenuInfo = 1, MenuTimer = 2, MenuDelete = 3;
+            const int MenuPoll = 0, MenuInfo = 1, MenuTimer = 2, MenuCode = 3, MenuDelete = 4;
 
             List<SheetItem> menu = new List<SheetItem>();
             menu.Add(new SheetItem("New poll", SheetIcon.Poll));
@@ -1733,6 +1734,7 @@ namespace Zypher
                 menu.Add(new SheetItem("Disappearing messages", SheetIcon.Timer, false, "On  ·  " + TimerName(timer)));
             else
                 menu.Add(new SheetItem("Disappearing messages", SheetIcon.Timer, false, "Off"));
+            menu.Add(new SheetItem("Security code", SheetIcon.Lock, false, "Check the encryption"));
             if (isGroup)
                 menu.Add(new SheetItem("Delete group", SheetIcon.Trash, true));
             else
@@ -1746,8 +1748,49 @@ namespace Zypher
                 await OpenInfoAsync();
             else if (choice == MenuTimer)
                 await ChooseTimerAsync();
+            else if (choice == MenuCode)
+                await ShowSecurityCodeAsync();
             else if (choice == MenuDelete)
                 await DeleteThisChatAsync();
+        }
+
+        // A member's public key changed since this phone last saw it. Usually they reinstalled the app or use a
+        // new phone, but it could also be the server swapping the key, so the user is told and can check.
+        private void ShowKeyWarnings()
+        {
+            List<string> changed = ChatCrypto.TakeChangedKeys(conversationId);
+            foreach (string name in changed)
+            {
+                AddItem(new SystemMessage("🔐 " + name + "'s security code changed. This happens when they reinstall the app or use a new device. " +
+                    "To make sure it is really them, compare the code: ⋮ → Security code."));
+            }
+        }
+
+        // Shows the security code(s) of this chat, to compare with the other person in person or on a call.
+        private async Task ShowSecurityCodeAsync()
+        {
+            List<string> codes;
+            try
+            {
+                codes = await ChatCrypto.GetSafetyNumbersAsync(conversationId);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+                codes = new List<string>();
+            }
+            ShowKeyWarnings();
+
+            if (codes.Count == 0)
+            {
+                await DisplayAlert("Security code", "The other members don't have encryption keys yet.", "OK");
+                return;
+            }
+
+            string text = "Compare this with the other person, in person or on a call. If both phones show the same " +
+                "numbers, your messages are locked only for each other: nobody in the middle, not even the server, can read them.\n\n" +
+                string.Join("\n\n", codes);
+            await DisplayAlert("Security code", text, "OK");
         }
 
         private async Task DeleteThisChatAsync()

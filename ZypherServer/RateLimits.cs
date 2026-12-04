@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading.Tasks;
+using MySqlConnector;
 
 namespace ZypherServer
 {
@@ -27,7 +28,10 @@ namespace ZypherServer
     //                         photos (saved to disk), new chats and polls
     //
     // "Locked" means: the command is refused until the old tries are more than the time window ago.
-    // The counters are kept in memory, so restarting the server clears them.
+    // The counters are kept in memory (fast), and the tries of the account commands are ALSO saved in the
+    // table rate_attempts. When the server starts, the last hour is loaded back, so restarting the server
+    // does not unlock a username that is being attacked. (The per-second and per-minute command limits
+    // after login stay only in memory: they are about seconds, not worth saving.)
     internal partial class Program
     {
         private const int LoginTriesPerUser = 5;
@@ -121,6 +125,78 @@ namespace ZypherServer
             }
         }
 
+        // =================== SAVED TRIES (survive a restart) ===================
+
+        // Creates the table, throws away tries older than an hour, and loads the rest into memory.
+        private static async Task InitRateLimitsAsync(MySqlConnection conn)
+        {
+            await Database.RunSqlAsync(conn, @"CREATE TABLE IF NOT EXISTS rate_attempts (
+                id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                attempt_key VARCHAR(200) NOT NULL,
+                tried_at DATETIME NOT NULL,
+                INDEX (attempt_key)
+            );");
+            await Database.RunSqlAsync(conn, "DELETE FROM rate_attempts WHERE tried_at < UTC_TIMESTAMP() - INTERVAL 1 HOUR;");
+
+            int loaded = 0;
+            using (MySqlCommand cmd = new MySqlCommand("SELECT attempt_key, tried_at FROM rate_attempts ORDER BY id;", conn))
+            using (MySqlDataReader r = await cmd.ExecuteReaderAsync())
+            {
+                lock (Attempts)
+                {
+                    while (r.Read())
+                    {
+                        string key = r.GetString(0);
+                        DateTime at = DateTime.SpecifyKind(r.GetDateTime(1), DateTimeKind.Utc);
+                        if (!Attempts.ContainsKey(key))
+                            Attempts[key] = new List<DateTime>();
+                        Attempts[key].Add(at);
+                        loaded++;
+                    }
+                }
+            }
+            if (loaded > 0)
+                Console.WriteLine("[LIMIT] Loaded " + loaded + " recent tries from the database");
+        }
+
+        // Counts a try in memory AND saves it in the table.
+        private static async Task AddSavedAttemptAsync(string key)
+        {
+            AddAttempt(key);
+            try
+            {
+                using (MySqlConnection conn = await Database.OpenAsync())
+                using (MySqlCommand cmd = new MySqlCommand("INSERT INTO rate_attempts (attempt_key, tried_at) VALUES (@k, UTC_TIMESTAMP());", conn))
+                {
+                    cmd.Parameters.AddWithValue("@k", key);
+                    await cmd.ExecuteNonQueryAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[LIMIT] Could not save a try: " + ex.Message);   // the memory counter still works
+            }
+        }
+
+        // Forgets the tries of a key in memory AND in the table.
+        private static async Task ClearSavedAttemptsAsync(string key)
+        {
+            ClearAttempts(key);
+            try
+            {
+                using (MySqlConnection conn = await Database.OpenAsync())
+                using (MySqlCommand cmd = new MySqlCommand("DELETE FROM rate_attempts WHERE attempt_key=@k;", conn))
+                {
+                    cmd.Parameters.AddWithValue("@k", key);
+                    await cmd.ExecuteNonQueryAsync();
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[LIMIT] Could not clear tries: " + ex.Message);
+            }
+        }
+
         // =================== AFTER LOGIN ===================
 
         // Counts one more command for this user. False if they sent more than CommandsPerSecond in this second.
@@ -149,8 +225,27 @@ namespace ZypherServer
                 }
 
                 window.Count++;
+
+                // Users who logged out stay in the dictionary. Every so often, remove the windows
+                // that weren't used in the last minute, so it doesn't keep growing.
+                if (CommandWindows.Count > 1000)
+                    RemoveOldWindows(now);
+
                 return window.Count <= CommandsPerSecond;
             }
+        }
+
+        // Called inside lock (CommandWindows).
+        private static void RemoveOldWindows(DateTime now)
+        {
+            List<string> old = new List<string>();
+            foreach (KeyValuePair<string, CommandWindow> pair in CommandWindows)
+            {
+                if ((now - pair.Value.Start).TotalMinutes > 1)
+                    old.Add(pair.Key);
+            }
+            foreach (string name in old)
+                CommandWindows.Remove(name);
         }
 
         // How many times a minute a command may be used (0 = no extra limit).
@@ -286,29 +381,29 @@ namespace ZypherServer
             {
                 if (failed)
                 {
-                    AddAttempt(userKey);
-                    AddAttempt(loginIpKey);
+                    await AddSavedAttemptAsync(userKey);
+                    await AddSavedAttemptAsync(loginIpKey);
                 }
                 else
                 {
-                    ClearAttempts(userKey);   // the right password: start counting from zero again
+                    await ClearSavedAttemptsAsync(userKey);   // the right password: start counting from zero again
                 }
             }
             else if (cmd == "VERIFY" || cmd == "RESET")
             {
                 if (failed)
-                    AddAttempt(codeIpKey);
+                    await AddSavedAttemptAsync(codeIpKey);
             }
             else if (cmd == "REGISTER" || cmd == "FORGOT")
             {
                 if (result.Reply == "CODE_SENT")
                 {
-                    AddAttempt(mailKey);
-                    AddAttempt(mailIpKey);
+                    await AddSavedAttemptAsync(mailKey);
+                    await AddSavedAttemptAsync(mailIpKey);
                 }
                 else if (cmd == "REGISTER")
                 {
-                    AddAttempt(registerIpKey);
+                    await AddSavedAttemptAsync(registerIpKey);
                 }
             }
 

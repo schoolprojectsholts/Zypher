@@ -13,7 +13,7 @@ namespace Zypher
     // The little pictures drawn next to the options.
     public enum SheetIcon
     {
-        None, Poll, Person, Group, Timer, Off, Trash, Bell, Clock, Calendar, Radio, RadioOn, Wifi
+        None, Poll, Person, Group, Timer, Off, Trash, Bell, Clock, Calendar, Radio, RadioOn, Wifi, Lock
     }
 
     // One option in the menu. Detail is an optional small grey line under the text.
@@ -640,6 +640,18 @@ namespace Zypher
                     inner.QuadTo(12f, 9.8f, 16.2f, 14.2f);
                     canvas.DrawPath(inner);
                     canvas.FillCircle(12f, 18.5f, 1.6f);
+                    break;
+
+                case SheetIcon.Lock:
+                    canvas.DrawRoundedRectangle(5.5f, 11f, 13f, 9.5f, 2f);
+                    PathF shackle = new PathF();
+                    shackle.MoveTo(8.5f, 11f);
+                    shackle.LineTo(8.5f, 8f);
+                    shackle.CurveTo(8.5f, 5.6f, 10f, 4f, 12f, 4f);
+                    shackle.CurveTo(14f, 4f, 15.5f, 5.6f, 15.5f, 8f);
+                    shackle.LineTo(15.5f, 11f);
+                    canvas.DrawPath(shackle);
+                    canvas.FillCircle(12f, 15.7f, 1.4f);
                     break;
 
                 case SheetIcon.Radio:

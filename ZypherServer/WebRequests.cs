@@ -188,8 +188,12 @@ namespace ZypherServer
             await WriteAsync(Channel, request.ToBytes());
 
             // Read until the answer is complete (or the website closes the connection).
+            // The headers are read only ONCE, to learn how long the answer will be. After that every piece is
+            // only added, not copied and searched again: O(n) instead of O(n^2) for a big answer.
             MemoryStream data = new MemoryStream();
             byte[] buffer = new byte[16 * 1024];
+            long total = HttpResponse.HeadersMissing;   // the full length of the answer, when the headers say it
+            bool chunked = false;
             while (true)
             {
                 int n;
@@ -209,11 +213,25 @@ namespace ZypherServer
                     break;   // the website closed the connection
                 data.Write(buffer, 0, n);
 
-                byte[] soFar = data.ToArray();
-                if (HttpResponse.IsComplete(soFar))
-                    break;
+                if (total == HttpResponse.HeadersMissing)
+                    total = HttpResponse.TotalLength(data.ToArray(), out chunked);   // only until the headers have arrived
+
+                if (total >= 0 && data.Length >= total)
+                    break;   // got the whole body ("Content-Length")
+                if (chunked && EndsWithLastChunk(data))
+                    break;   // got the last "chunked" piece (size 0)
             }
             return HttpResponse.Parse(data.ToArray());
+        }
+
+        // Does the data end with "0\r\n\r\n" (the last, empty chunk)? Looks only at the last 5 bytes.
+        private static bool EndsWithLastChunk(MemoryStream data)
+        {
+            if (data.Length < 5)
+                return false;
+            byte[] all = data.GetBuffer();   // the stream's own array (no copy); only the first data.Length bytes count
+            int end = (int)data.Length;
+            return all[end - 5] == (byte)'0' && all[end - 4] == 13 && all[end - 3] == 10 && all[end - 2] == 13 && all[end - 1] == 10;
         }
     }
 
@@ -387,24 +405,26 @@ namespace ZypherServer
             get { return "HTTP/1.1 " + Status + " " + Reason; }
         }
 
-        // Has the whole answer arrived? The body's length is given either by "Content-Length",
-        // or the body comes in "chunked" pieces and the last piece has size 0.
-        public static bool IsComplete(byte[] data)
+        public const long HeadersMissing = -2;   // not all the headers have arrived yet
+        public const long LengthUnknown = -1;    // "chunked", or no length given (read until the website closes)
+
+        // How long the whole answer (headers + body) will be. The body's length is given either by
+        // "Content-Length", or the body comes in "chunked" pieces and the last piece has size 0.
+        public static long TotalLength(byte[] data, out bool chunked)
         {
+            chunked = false;
             int headEnd = IndexOf(data, HeadersEnd, 0);
             if (headEnd < 0)
-                return false;   // not even all the headers yet
+                return HeadersMissing;
             string headers = Encoding.ASCII.GetString(data, 0, headEnd);
 
             string lengthText = RawHeader(headers, "Content-Length");
             int bodyLength;
             if (lengthText != null && int.TryParse(lengthText, out bodyLength))
-                return data.Length >= headEnd + 4 + bodyLength;
+                return headEnd + 4 + bodyLength;
 
-            if (IsChunked(headers))
-                return data.Length >= 5 && Encoding.ASCII.GetString(data, data.Length - 5, 5) == "0\r\n\r\n";
-
-            return false;   // no length given: read until the website closes
+            chunked = IsChunked(headers);
+            return LengthUnknown;
         }
 
         public static HttpResponse Parse(byte[] data)

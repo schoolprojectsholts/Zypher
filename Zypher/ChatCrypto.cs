@@ -76,6 +76,9 @@ namespace Zypher
         // When I last gave copies of a chat key to new members (so it isn't done on every message).
         private static Dictionary<int, DateTime> lastSync = new Dictionary<int, DateTime>();
 
+        // Contacts whose public key changed since this device last saw it: chat number -> names (see CheckPinnedKey).
+        private static Dictionary<int, List<string>> changedKeys = new Dictionary<int, List<string>>();
+
         // Only one key operation at a time (lock can't be used around await, a SemaphoreSlim can).
         private static SemaphoreSlim keyLock = new SemaphoreSlim(1, 1);
 
@@ -418,6 +421,7 @@ namespace Zypher
                 int version;
                 if (f.Length < 4 || !int.TryParse(f[0], out version))
                     continue;
+                CheckPinnedKey(conv, f[1], f[2]);   // the key of the member who locked this copy for me
                 try
                 {
                     keySet.Keys[version] = Unwrap(conv, version, f[1], f[2], f[3]);
@@ -444,6 +448,7 @@ namespace Zypher
                 string[] f = row.Split('\t');
                 if (f.Length < 3 || f[0].Length == 0)
                     continue;
+                CheckPinnedKey(conv, f[0], f[1]);
                 list.Add(new KeyMember(f[0], f[1], f[2] == "1"));
             }
             return list;
@@ -518,6 +523,96 @@ namespace Zypher
                 }
             }
             return string.Join(",", parts);
+        }
+
+        // =================== SAFETY NUMBERS AND KEY PINNING ===================
+        // The public keys come from the server. A dishonest server could give me ITS OWN key instead of my
+        // friend's. Then my app would lock the chat key for the server, and the server could read the chat
+        // ("man in the middle"). Two defences:
+        //   1. The security code: both people compute a number from the two public keys and compare it in
+        //      person or on a call. If the server swapped a key, the two phones show different numbers.
+        //   2. Key pinning: the app remembers every contact's key the first time it sees it. If it changes
+        //      later, the chat shows a warning, so a key can't be swapped silently.
+
+        // The security code of two people: 30 digits in 6 groups of 5. Both phones get the same code,
+        // because the two names are always put in the same (alphabetical) order.
+        public static string SafetyNumber(string userA, string keyA, string userB, string keyB)
+        {
+            string a = userA.ToLowerInvariant() + ":" + keyA;
+            string b = userB.ToLowerInvariant() + ":" + keyB;
+            string both;
+            if (string.CompareOrdinal(userA.ToLowerInvariant(), userB.ToLowerInvariant()) < 0)
+                both = a + "|" + b;
+            else
+                both = b + "|" + a;
+
+            byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes("zypher-safety|" + both));
+            List<string> groups = new List<string>();
+            for (int i = 0; i < 6; i++)
+            {
+                uint number = BitConverter.ToUInt32(hash, i * 4);
+                groups.Add((number % 100000).ToString("00000"));
+            }
+            return string.Join(" ", groups);
+        }
+
+        // "name: code" for every other member of the chat who has a key.
+        public static async Task<List<string>> GetSafetyNumbersAsync(int conv)
+        {
+            List<string> lines = new List<string>();
+            if (!Ready())
+                return lines;
+            List<KeyMember> members = await GetMembersAsync(conv);
+            foreach (KeyMember m in members)
+            {
+                if (string.IsNullOrEmpty(m.PublicKey))
+                    continue;
+                if (string.Equals(m.Name, UserSession.Username, StringComparison.OrdinalIgnoreCase))
+                    continue;   // that's me
+                lines.Add(m.Name + ":\n" + SafetyNumber(UserSession.Username, publicKeyBase64, m.Name, m.PublicKey));
+            }
+            return lines;
+        }
+
+        // Remembers a contact's public key the first time (only its SHA-256, in the app preferences:
+        // a public key is not secret). If a different key shows up later, the chat is told.
+        private static void CheckPinnedKey(int conv, string user, string publicKey)
+        {
+            if (string.IsNullOrEmpty(user) || string.IsNullOrEmpty(publicKey) || !Ready())
+                return;
+            if (string.Equals(user, UserSession.Username, StringComparison.OrdinalIgnoreCase))
+                return;   // my own key
+
+            string name = "zypher_seen_key_" + identityUser + "_" + user.ToLowerInvariant();
+            string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(publicKey)));
+            string saved = Preferences.Default.Get(name, "");
+            Preferences.Default.Set(name, hash);
+
+            if (saved.Length > 0 && saved != hash)
+            {
+                lock (changedKeys)
+                {
+                    if (!changedKeys.ContainsKey(conv))
+                        changedKeys[conv] = new List<string>();
+                    if (!changedKeys[conv].Contains(user))
+                        changedKeys[conv].Add(user);
+                }
+            }
+        }
+
+        // The members of this chat whose key changed (each one is returned only once).
+        public static List<string> TakeChangedKeys(int conv)
+        {
+            List<string> names = new List<string>();
+            lock (changedKeys)
+            {
+                if (changedKeys.ContainsKey(conv))
+                {
+                    names = changedKeys[conv];
+                    changedKeys.Remove(conv);
+                }
+            }
+            return names;
         }
 
         // =================== ENCRYPTING AND DECRYPTING ===================

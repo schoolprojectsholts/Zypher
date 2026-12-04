@@ -248,6 +248,7 @@ namespace ZypherServer
                     await ReminderService.InitRemindersAsync(conn);
                     await InitPollsAsync(conn);
                     await InitSessionsAsync(conn);
+                    await InitRateLimitsAsync(conn);   // RateLimits.cs: load the recent wrong tries
                 }
 
                 Directory.CreateDirectory(ImageFolder);

@@ -1015,15 +1015,22 @@ namespace ZypherServer
                   (SELECT m.sender  FROM chat_messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_sender,
                   (SELECT m.kind    FROM chat_messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_kind,
                   (SELECT m.content FROM chat_messages m WHERE m.conversation_id=c.id AND m.kind='text' ORDER BY m.id DESC LIMIT 1) AS last_text,
-                  (SELECT MAX(m.id) FROM chat_messages m WHERE m.conversation_id=c.id) AS last_id
+                  (SELECT MAX(m.id) FROM chat_messages m WHERE m.conversation_id=c.id) AS last_id,
+                  CASE WHEN c.type='dm'
+                       THEN (SELECT p.display_name FROM conversation_members m3
+                             JOIN profiles p
+                               ON p.username COLLATE utf8mb4_general_ci = m3.username COLLATE utf8mb4_general_ci
+                             WHERE m3.conversation_id=c.id AND m3.username<>@u LIMIT 1)
+                       ELSE NULL END AS other_display
                 FROM conversations c
                 JOIN conversation_members cm ON cm.conversation_id=c.id
                 WHERE cm.username=@u
                 ORDER BY COALESCE(last_id,0) DESC, c.id DESC;";
 
+            // ONE query for the whole list. (Before, every direct chat asked the database again for the
+            // other person's display name: 1 + N queries, the "N+1" problem. Now it is part of the query.)
             using (MySqlConnection conn = await Database.OpenAsync())
             {
-                // First read all the rows (one reader at a time per connection), then build the lines.
                 List<ChatSummary> chats = new List<ChatSummary>();
                 using (MySqlCommand cmd = new MySqlCommand(sql, conn))
                 {
@@ -1055,6 +1062,16 @@ namespace ZypherServer
                                 }
                             }
                             chat.LastText = content;
+
+                            // A direct chat shows the other person's display name (if they set one).
+                            chat.OtherUser = "";
+                            if (chat.Type == "dm")
+                            {
+                                chat.OtherUser = chat.Title;
+                                if (!r.IsDBNull(7) && r.GetString(7).Length > 0)
+                                    chat.Title = r.GetString(7);
+                            }
+                            chat.Title = Program.OneLine(chat.Title, 40);
                             chats.Add(chat);
                         }
                     }
@@ -1062,20 +1079,7 @@ namespace ZypherServer
 
                 List<string> lines = new List<string>();
                 foreach (ChatSummary chat in chats)
-                {
-                    // A direct chat shows the other person's display name (if they set one).
-                    chat.OtherUser = "";
-                    if (chat.Type == "dm")
-                    {
-                        chat.OtherUser = chat.Title;
-                        string display = await Program.GetDisplayNameAsync(conn, chat.OtherUser);
-                        if (display != "")
-                            chat.Title = display;
-                    }
-                    chat.Title = Program.OneLine(chat.Title, 40);
-
                     lines.Add(chat.ToLine());   // Message.cs
-                }
                 return "CHATS|" + string.Join("\n", lines);
             }
         }
