@@ -89,20 +89,26 @@ namespace ZypherServer
         }
 
         // Sends a line to everybody in the list (also to the sender, so every message gets its id back).
+        // All the sends start together and we wait for all of them (Task.WhenAll), so one slow app
+        // doesn't make everybody after it in the list wait.
         internal static async Task BroadcastAsync(List<string> members, string line)
         {
+            List<Task> sends = new List<Task>();
             foreach (string member in members)
-                await Program.NotifyAsync(member, line);
+                sends.Add(Program.NotifyAsync(member, line));
+            await Task.WhenAll(sends);
         }
 
-        // Sends a line to everybody in the list except me.
+        // Sends a line to everybody in the list except me (also all at the same time).
         private static async Task BroadcastToOthersAsync(List<string> members, string me, string line)
         {
+            List<Task> sends = new List<Task>();
             foreach (string member in members)
             {
                 if (!Program.SameName(member, me))
-                    await Program.NotifyAsync(member, line);
+                    sends.Add(Program.NotifyAsync(member, line));
             }
+            await Task.WhenAll(sends);
         }
 
         // Reads the chat number from a line like "TYPING|12". Returns -1 if it is missing or not a number.

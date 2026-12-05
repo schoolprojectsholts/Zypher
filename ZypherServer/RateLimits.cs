@@ -11,8 +11,13 @@ namespace ZypherServer
     // They stop "brute force" (guessing a password or a code again and again)
     // and stop someone from flooding a person's inbox with code emails.
     //
-    //   LOGIN             5 wrong passwords for one username in 10 minutes -> that username is locked
+    //   LOGIN             5 wrong passwords for one username FROM ONE IP in 10 minutes -> that username is
+    //                     locked for that IP only (so an attacker can't lock a real user out of their own phone)
+    //                     30 wrong passwords for one username from ALL IPs in 10 minutes -> that username is
+    //                     locked (stops guessing from many computers; needs many IPs to abuse)
     //                     20 wrong logins from one IP address in 10 minutes -> that IP is locked
+    //   RESUME, GOOGLE,   10 a minute from one IP address (every one of them opens the database,
+    //   GOOGLEID          and GOOGLE also asks Google's server)
     //   VERIFY / RESET    every code allows only 5 wrong guesses (CheckCodeAsync),
     //                     and 20 wrong codes from one IP address in 10 minutes -> that IP is locked
     //   REGISTER / FORGOT 1 email per minute and 5 per hour to the same address/user,
@@ -34,7 +39,9 @@ namespace ZypherServer
     // after login stay only in memory: they are about seconds, not worth saving.)
     internal partial class Program
     {
-        private const int LoginTriesPerUser = 5;
+        private const int LoginTriesPerUser = 5;          // for one username from one IP
+        private const int LoginTriesPerUserAllIps = 30;   // for one username from all IPs together
+        private const int PreLoginPerIpPerMinute = 10;    // RESUME, GOOGLE, GOOGLEID
         private const int LoginTriesPerIp = 20;
         private const int CodeTriesPerIp = 20;
         private const int RegisterTriesPerIp = 20;
@@ -157,6 +164,31 @@ namespace ZypherServer
             }
             if (loaded > 0)
                 Console.WriteLine("[LIMIT] Loaded " + loaded + " recent tries from the database");
+        }
+
+        // Runs in the background all the time: every 10 minutes deletes saved tries older than an hour
+        // (no limit looks further back), so the table doesn't keep growing while the server runs.
+        internal static async Task RunRateCleanupAsync()
+        {
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromMinutes(10));
+                try
+                {
+                    using (MySqlConnection conn = await Database.OpenAsync())
+                    {
+                        await Database.RunSqlAsync(conn, "DELETE FROM rate_attempts WHERE tried_at < UTC_TIMESTAMP() - INTERVAL 1 HOUR;");
+                    }
+                    lock (Attempts)
+                    {
+                        RemoveOldKeys(DateTime.UtcNow.AddHours(-1));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("[LIMIT] Cleanup failed: " + ex.Message);
+                }
+            }
         }
 
         // Counts a try in memory AND saves it in the table.
@@ -328,7 +360,8 @@ namespace ZypherServer
         private static async Task<AuthResult> HandleAuthAsync(string[] p, string ip)
         {
             string cmd = p[0].ToUpperInvariant();
-            string userKey = "login-user:" + Arg(p, 1).ToLowerInvariant();
+            string userIpKey = "login-user:" + Arg(p, 1).ToLowerInvariant() + "@" + ip;   // this username from this IP
+            string userKey = "login-user-all:" + Arg(p, 1).ToLowerInvariant();          // this username from anywhere
             string loginIpKey = "login-ip:" + ip;
             string codeIpKey = "code-ip:" + ip;
             string mailIpKey = "mail-ip:" + ip;
@@ -342,11 +375,24 @@ namespace ZypherServer
             // 1. Is it allowed right now?
             if (cmd == "LOGIN")
             {
-                if (CountRecent(userKey, TryMinutes) >= LoginTriesPerUser || CountRecent(loginIpKey, TryMinutes) >= LoginTriesPerIp)
+                if (CountRecent(userIpKey, TryMinutes) >= LoginTriesPerUser ||
+                    CountRecent(userKey, TryMinutes) >= LoginTriesPerUserAllIps ||
+                    CountRecent(loginIpKey, TryMinutes) >= LoginTriesPerIp)
                 {
                     Console.WriteLine("[LIMIT] Login blocked for " + Arg(p, 1) + " from " + ip);
                     return new AuthResult("ERR|Too many wrong tries. Wait " + TryMinutes + " minutes and try again", null);
                 }
+            }
+            else if (cmd == "RESUME" || cmd == "GOOGLE" || cmd == "GOOGLEID")
+            {
+                // Counted every time (not only when it fails): each one costs the server work.
+                string preLoginKey = "prelogin-ip:" + ip;
+                if (CountRecent(preLoginKey, 1) >= PreLoginPerIpPerMinute)
+                {
+                    Console.WriteLine("[LIMIT] " + cmd + " blocked from " + ip);
+                    return new AuthResult("ERR|Too many tries. Wait a minute and try again", null);
+                }
+                AddAttempt(preLoginKey);
             }
             else if (cmd == "VERIFY" || cmd == "RESET")
             {
@@ -381,12 +427,13 @@ namespace ZypherServer
             {
                 if (failed)
                 {
+                    await AddSavedAttemptAsync(userIpKey);
                     await AddSavedAttemptAsync(userKey);
                     await AddSavedAttemptAsync(loginIpKey);
                 }
                 else
                 {
-                    await ClearSavedAttemptsAsync(userKey);   // the right password: start counting from zero again
+                    await ClearSavedAttemptsAsync(userIpKey);   // the right password: start counting from zero again
                 }
             }
             else if (cmd == "VERIFY" || cmd == "RESET")

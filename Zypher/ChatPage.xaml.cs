@@ -1755,14 +1755,15 @@ namespace Zypher
         }
 
         // A member's public key changed since this phone last saw it. Usually they reinstalled the app or use a
-        // new phone, but it could also be the server swapping the key, so the user is told and can check.
+        // new phone, but it could also be the server swapping the key. The warning shows every time the chat
+        // opens, until the user compares the security code and confirms it.
         private void ShowKeyWarnings()
         {
-            List<string> changed = ChatCrypto.TakeChangedKeys(conversationId);
+            List<string> changed = ChatCrypto.UnconfirmedIn(conversationId);
             foreach (string name in changed)
             {
                 AddItem(new SystemMessage("🔐 " + name + "'s security code changed. This happens when they reinstall the app or use a new device. " +
-                    "To make sure it is really them, compare the code: ⋮ → Security code."));
+                    "Until you check it, new chat keys are not shared with them. Compare the code: ⋮ → Security code."));
             }
         }
 
@@ -1791,6 +1792,31 @@ namespace Zypher
                 "numbers, your messages are locked only for each other: nobody in the middle, not even the server, can read them.\n\n" +
                 string.Join("\n\n", codes);
             await DisplayAlert("Security code", text, "OK");
+
+            // Members whose key changed: confirm only if the code really matched.
+            List<string> changed = ChatCrypto.UnconfirmedIn(conversationId);
+            foreach (string name in changed)
+            {
+                bool same = await DisplayAlert("Confirm " + name,
+                    "Did " + name + "'s phone show exactly the same code as yours?",
+                    "Yes, it matches", "Not now");
+                if (same)
+                {
+                    ChatCrypto.ConfirmKey(name);
+                    AddItem(new SystemMessage("\u2705 You confirmed " + name + "'s security code."));
+                }
+            }
+            if (changed.Count > 0)
+            {
+                try
+                {
+                    await ChatCrypto.GetChatKeyAsync(conversationId, true);   // give the chat key to the confirmed members
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine(ex);
+                }
+            }
         }
 
         private async Task DeleteThisChatAsync()

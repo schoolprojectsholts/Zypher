@@ -114,7 +114,7 @@ namespace ZypherTrainer
                     Console.WriteLine("  epoch " + epoch + "  loss " + (loss / count).ToString("0.0000"));
             }
 
-            Threshold = 0.5f;
+            Threshold = 0.5f;   // the starting value; Program.cs then chooses the best one from the threshold table
         }
 
         // The score (0..1) that the picture is a document.

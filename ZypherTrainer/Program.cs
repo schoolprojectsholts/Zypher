@@ -94,12 +94,26 @@ namespace ZypherTrainer
                 Console.WriteLine("Choosing the threshold (score >= threshold -> \"document\"):");
                 Console.WriteLine("  threshold  precision  recall  missed docs  false alarms");
                 float[] thresholds = { 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f };
+                float best = 0.5f;
+                int[] bestM = Confusion(model, testFeatures, testKept, best);
                 foreach (float t in thresholds)
                 {
                     int[] m = Confusion(model, testFeatures, testKept, t);
                     Console.WriteLine("  " + t.ToString("0.0").PadRight(11) + Percent(Precision(m)).PadRight(11) +
                         Percent(Recall(m)).PadRight(8) + m[2].ToString().PadRight(13) + m[1]);
+                    if (IsBetterThreshold(m, t, bestM, best))
+                    {
+                        best = t;
+                        bestM = m;
+                    }
                 }
+
+                // The rule: a missed document (a private photo sent without "view once") is worse than a false
+                // alarm (the switch is on, the user turns it off), so the highest RECALL wins; if equal, the higher
+                // precision; if still equal, the one closest to 0.5 (the model's natural middle).
+                model.Threshold = best;
+                Console.WriteLine("Chosen threshold: " + best.ToString("0.0") +
+                    "  (highest recall, then highest precision, then closest to 0.5)");
 
                 Console.WriteLine();
                 Console.WriteLine("Test pictures it got wrong:");
@@ -108,7 +122,7 @@ namespace ZypherTrainer
                 {
                     float score = model.Score(testFeatures[i]);
                     int guess = 0;
-                    if (score >= 0.5f)
+                    if (score >= model.Threshold)
                         guess = 1;
                     if (guess != testKept[i])
                     {
@@ -236,6 +250,18 @@ namespace ZypherTrainer
                     m[3]++;
             }
             return m;
+        }
+
+        // Is threshold t (with confusion matrix m) better than the best so far? See the rule in Main.
+        private static bool IsBetterThreshold(int[] m, float t, int[] bestM, float best)
+        {
+            double recall = Recall(m), bestRecall = Recall(bestM);
+            if (recall != bestRecall)
+                return recall > bestRecall;
+            double precision = Precision(m), bestPrecision = Precision(bestM);
+            if (precision != bestPrecision)
+                return precision > bestPrecision;
+            return Math.Abs(t - 0.5f) < Math.Abs(best - 0.5f);
         }
 
         // Of the pictures it CALLED documents, how many really were?

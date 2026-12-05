@@ -250,6 +250,8 @@ namespace ZypherServer
         }
 
         // Checks that a new message uses the chat's CURRENT key. Returns null if it is OK, or why not.
+        // Membership is checked FIRST: someone who isn't in the chat only gets "Chat not found",
+        // and learns nothing about it (not even its key version).
         // If somebody left the group a moment ago, the sender's app may still have the old key:
         // it is told KEYS|chat (= "ask for the new key"), and the message is refused.
         internal static async Task<string> CheckKeyVersionAsync(string username, int convId, string content)
@@ -261,6 +263,9 @@ namespace ZypherServer
             int current;
             using (MySqlConnection conn = await Database.OpenAsync())
             {
+                List<string> members = await ChatService.GetMembersAsync(conn, convId);
+                if (!ChatService.IsMember(members, username))
+                    return "Chat not found";
                 current = await CurrentKeyVersionAsync(conn, convId);
             }
             if (version == current)

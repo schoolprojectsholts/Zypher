@@ -142,6 +142,7 @@ namespace ZypherServer
             // These run in the background for as long as the server runs (they are not awaited).
             Task sweeper = ChatService.RunExpirySweeperAsync();     // removes disappearing messages (ChatService.cs)
             Task reminders = ReminderService.RunReminderLoopAsync();    // sends reminders on time (ReminderService.cs)
+            Task rateCleanup = RunRateCleanupAsync();                   // deletes old saved tries (RateLimits.cs)
             Task check = CheckServicesAsync();          // checks that Gmail, GIPHY and Google answer (WebRequests.cs)
 
             Socket listener = CreateListener(Port);

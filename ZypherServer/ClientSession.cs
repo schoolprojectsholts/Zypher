@@ -28,9 +28,14 @@ namespace ZypherServer
     //     at least every LoginWaitSeconds (an app that just connects and waits is closed)
     //   - once a message has started, all of it must arrive within a time limit
     //     (stops "slow" attacks that send one byte at a time to keep the server busy)
+    //   - the memory for a message is NOT reserved by the length the app claims: the text is read in
+    //     pieces of 64KB, so an app that says "8MB is coming" and sends nothing costs almost no memory
+    //   - sending has a time limit too, so one stuck app can't hold up the server
     internal class ClientSession
     {
         private const int MaxMessageBytes = 8000000;       // after login (a photo is well below this)
+        private const int ChunkBytes = 64 * 1024;          // a message is read in pieces of this size
+        private const int SendSeconds = 20;                // an app that can't take a message within this is dropped
         private const int MaxBytesBeforeLogin = 16 * 1024; // LOGIN, REGISTER... are tiny
         private const int HandshakeSeconds = 10;
         private const int LoginWaitSeconds = 300;          // 5 minutes
@@ -39,7 +44,9 @@ namespace ZypherServer
 
         private Socket socket;
         private SslStream tls;                         // null until the handshake succeeded
-        private object sendLock = new object();        // two threads sending to this app can't mix their bytes
+        // Only one send at a time, so two sends to this app can't mix their bytes.
+        // (lock can't be used around await; a SemaphoreSlim can.)
+        private SemaphoreSlim sendLock = new SemaphoreSlim(1, 1);
         private object closeLock = new object();       // only one thread closes it
         private bool closed;
 
@@ -163,15 +170,24 @@ namespace ZypherServer
                 }
 
                 // 2. The text itself - all of it must arrive within messageSeconds.
-                byte[] messageBuffer = new byte[messageLength];
+                //    Read in pieces: the memory grows only as the bytes really arrive.
+                MemoryStream message = new MemoryStream();
+                byte[] chunk = new byte[Math.Min(ChunkBytes, Math.Max(messageLength, 1))];
                 using (CancellationTokenSource timer = new CancellationTokenSource(TimeSpan.FromSeconds(messageSeconds)))
                 {
-                    ok = await ReceiveExactAsync(stream, messageBuffer, messageLength, timer.Token);
+                    int left = messageLength;
+                    while (left > 0)
+                    {
+                        int size = Math.Min(chunk.Length, left);
+                        ok = await ReceiveExactAsync(stream, chunk, size, timer.Token);
+                        if (!ok)
+                            return null;
+                        message.Write(chunk, 0, size);
+                        left = left - size;
+                    }
                 }
-                if (!ok)
-                    return null;
 
-                return Encoding.UTF8.GetString(messageBuffer);
+                return Encoding.UTF8.GetString(message.GetBuffer(), 0, (int)message.Length);
             }
             catch (OperationCanceledException)
             {
@@ -199,8 +215,9 @@ namespace ZypherServer
         // =================== SENDING ===================
 
         // Sends one message: the length and the text together in one array.
-        // (Sending is quick, so this method does its work right away and returns a finished Task.)
-        public Task SendAsync(string message)
+        // WriteAsync doesn't block a thread while the bytes go out, and it has a time limit:
+        // an app that doesn't take the message within SendSeconds is stuck, so it is disconnected.
+        public async Task SendAsync(string message)
         {
             SslStream stream = tls;
             if (stream == null || closed)
@@ -213,23 +230,27 @@ namespace ZypherServer
             Array.Copy(length, 0, packet, 0, 4);
             Array.Copy(text, 0, packet, 4, text.Length);
 
+            await sendLock.WaitAsync();
             try
             {
-                lock (sendLock)
+                using (CancellationTokenSource timer = new CancellationTokenSource(TimeSpan.FromSeconds(SendSeconds)))
                 {
-                    stream.Write(packet, 0, packet.Length);   // SslStream encrypts the bytes before they go out
-                    stream.Flush();
+                    await stream.WriteAsync(packet, 0, packet.Length, timer.Token);   // SslStream encrypts the bytes before they go out
+                    await stream.FlushAsync(timer.Token);
                 }
             }
             catch
             {
-                // The send failed or took longer than the socket's SendTimeout: this app is stuck or gone.
+                // The send failed or took too long: this app is stuck or gone.
                 // After a failed write the TLS stream can't be used any more, so close the connection
                 // (its HandleClientAsync then cleans up), and let the caller know it failed.
                 Close();
                 throw;
             }
-            return Task.CompletedTask;
+            finally
+            {
+                sendLock.Release();
+            }
         }
 
         // =================== CLOSING ===================

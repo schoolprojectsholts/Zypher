@@ -38,6 +38,7 @@ namespace ZypherServer
             string content = p[2];
             if (!IsSealed(content) || content.Length > 8000)
                 return "ERR|Bad poll";
+            // (CheckKeyVersionAsync checks first that I am a member of the chat.)
             string keyProblem = await CheckKeyVersionAsync(username, convId, content);
             if (keyProblem != null)
                 return "ERR|" + keyProblem;

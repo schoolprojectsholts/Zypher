@@ -96,6 +96,7 @@ namespace ZypherServer
             string payload = p[4];
             if (!Program.IsSealed(payload) || payload.Length > 4000)
                 return "ERR|Bad reminder";
+            // (CheckKeyVersionAsync checks first that I am a member of the chat.)
             string keyProblem = await Program.CheckKeyVersionAsync(username, convId, payload);
             if (keyProblem != null)
                 return "ERR|" + keyProblem;

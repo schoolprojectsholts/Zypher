@@ -76,8 +76,10 @@ namespace Zypher
         // When I last gave copies of a chat key to new members (so it isn't done on every message).
         private static Dictionary<int, DateTime> lastSync = new Dictionary<int, DateTime>();
 
-        // Contacts whose public key changed since this device last saw it: chat number -> names (see CheckPinnedKey).
+        // Contacts whose public key changed and that I didn't confirm yet: chat number -> names (see CheckPinnedKey).
         private static Dictionary<int, List<string>> changedKeys = new Dictionary<int, List<string>>();
+        // name -> the hash of their NEW (not confirmed) key. Saved as trusted only when I confirm it.
+        private static Dictionary<string, string> unconfirmedKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         // Only one key operation at a time (lock can't be used around await, a SemaphoreSlim can).
         private static SemaphoreSlim keyLock = new SemaphoreSlim(1, 1);
@@ -97,6 +99,11 @@ namespace Zypher
                 lock (chatKeys)
                 {
                     chatKeys.Clear();
+                }
+                lock (changedKeys)
+                {
+                    changedKeys.Clear();
+                    unconfirmedKeys.Clear();
                 }
                 lastSync.Clear();
                 if (identity != null)
@@ -422,6 +429,8 @@ namespace Zypher
                 if (f.Length < 4 || !int.TryParse(f[0], out version))
                     continue;
                 CheckPinnedKey(conv, f[1], f[2]);   // the key of the member who locked this copy for me
+                if (!IsKeyTrusted(f[1], f[2]))
+                    continue;   // locked with a key I didn't confirm: it could be a fake chat key from the server
                 try
                 {
                     keySet.Keys[version] = Unwrap(conv, version, f[1], f[2], f[3]);
@@ -513,6 +522,8 @@ namespace Zypher
             {
                 if (string.IsNullOrEmpty(m.PublicKey))
                     continue;   // this person hasn't logged in with encryption yet
+                if (!IsKeyTrusted(m.Name, m.PublicKey))
+                    continue;   // their key changed and I didn't confirm it: don't give the chat key to a key that could be the server's
                 try
                 {
                     parts.Add(m.Name + ":" + WrapFor(conv, version, chatKey, m.Name, m.PublicKey));
@@ -574,8 +585,32 @@ namespace Zypher
             return lines;
         }
 
-        // Remembers a contact's public key the first time (only its SHA-256, in the app preferences:
-        // a public key is not secret). If a different key shows up later, the chat is told.
+        // Where the trusted key of a contact is saved (only its SHA-256, in the app preferences:
+        // a public key is not secret).
+        private static string PinName(string user)
+        {
+            return "zypher_seen_key_" + identityUser + "_" + user.ToLowerInvariant();
+        }
+
+        private static string KeyHash(string publicKey)
+        {
+            return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(publicKey)));
+        }
+
+        // Is this the key I trust for this contact? The first key ever seen is trusted (like the server's
+        // certificate: Trust On First Use). A DIFFERENT key is trusted only after I confirm it.
+        private static bool IsKeyTrusted(string user, string publicKey)
+        {
+            if (!Ready() || string.Equals(user, UserSession.Username, StringComparison.OrdinalIgnoreCase))
+                return true;
+            string saved = Preferences.Default.Get(PinName(user), "");
+            return saved.Length == 0 || saved == KeyHash(publicKey);
+        }
+
+        // Called for every contact key that comes from the server.
+        // The first time: saved as trusted. Later, a different key is NOT saved over the trusted one:
+        // it stays "not confirmed", the chat keeps showing a warning, and the chat key isn't given to it,
+        // until I compare the security code and confirm (ConfirmKey).
         private static void CheckPinnedKey(int conv, string user, string publicKey)
         {
             if (string.IsNullOrEmpty(user) || string.IsNullOrEmpty(publicKey) || !Ready())
@@ -583,36 +618,58 @@ namespace Zypher
             if (string.Equals(user, UserSession.Username, StringComparison.OrdinalIgnoreCase))
                 return;   // my own key
 
-            string name = "zypher_seen_key_" + identityUser + "_" + user.ToLowerInvariant();
-            string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(publicKey)));
-            string saved = Preferences.Default.Get(name, "");
-            Preferences.Default.Set(name, hash);
-
-            if (saved.Length > 0 && saved != hash)
+            string hash = KeyHash(publicKey);
+            string saved = Preferences.Default.Get(PinName(user), "");
+            if (saved.Length == 0)
             {
-                lock (changedKeys)
-                {
-                    if (!changedKeys.ContainsKey(conv))
-                        changedKeys[conv] = new List<string>();
-                    if (!changedKeys[conv].Contains(user))
-                        changedKeys[conv].Add(user);
-                }
+                Preferences.Default.Set(PinName(user), hash);   // the first time I see this contact
+                return;
+            }
+            if (saved == hash)
+                return;   // the same key as always
+
+            lock (changedKeys)
+            {
+                unconfirmedKeys[user] = hash;
+                if (!changedKeys.ContainsKey(conv))
+                    changedKeys[conv] = new List<string>();
+                if (!changedKeys[conv].Contains(user))
+                    changedKeys[conv].Add(user);
             }
         }
 
-        // The members of this chat whose key changed (each one is returned only once).
-        public static List<string> TakeChangedKeys(int conv)
+        // The members of this chat whose key changed and wasn't confirmed yet.
+        // (They stay here until confirmed, so the warning shows every time the chat opens.)
+        public static List<string> UnconfirmedIn(int conv)
         {
             List<string> names = new List<string>();
             lock (changedKeys)
             {
                 if (changedKeys.ContainsKey(conv))
                 {
-                    names = changedKeys[conv];
-                    changedKeys.Remove(conv);
+                    foreach (string name in changedKeys[conv])
+                    {
+                        if (unconfirmedKeys.ContainsKey(name))
+                            names.Add(name);
+                    }
                 }
             }
             return names;
+        }
+
+        // I compared the security code with this person and it matched: their new key becomes the trusted one.
+        public static void ConfirmKey(string user)
+        {
+            lock (changedKeys)
+            {
+                if (!unconfirmedKeys.ContainsKey(user))
+                    return;
+                Preferences.Default.Set(PinName(user), unconfirmedKeys[user]);
+                unconfirmedKeys.Remove(user);
+                foreach (List<string> names in changedKeys.Values)
+                    names.Remove(user);
+            }
+            lastSync.Clear();   // so the chat key is given to them on the next GetChatKeyAsync
         }
 
         // =================== ENCRYPTING AND DECRYPTING ===================
