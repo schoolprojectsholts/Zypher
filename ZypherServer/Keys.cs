@@ -331,12 +331,31 @@ namespace ZypherServer
                 int current = await CurrentKeyVersionAsync(conn, convId);
                 List<string> haveKey = await UsersWithKeyAsync(conn, convId, current);
 
+                // The public keys of ALL the members in one query (before: one query per member = "N+1").
+                // COLLATE: the two tables were made with different text rules, so both sides compare the same way.
+                Dictionary<string, string> publicKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                using (MySqlCommand cmd = new MySqlCommand(
+                    "SELECT m.username, a.public_key FROM conversation_members m " +
+                    "JOIN accounts a ON a.username COLLATE utf8mb4_general_ci = m.username COLLATE utf8mb4_general_ci " +
+                    "WHERE m.conversation_id=@c;", conn))
+                {
+                    cmd.Parameters.AddWithValue("@c", convId);
+                    using (MySqlDataReader r = await cmd.ExecuteReaderAsync())
+                    {
+                        while (await r.ReadAsync())
+                        {
+                            if (!r.IsDBNull(1))
+                                publicKeys[r.GetString(0)] = r.GetString(1);
+                        }
+                    }
+                }
+
                 List<string> rows = new List<string>();
                 foreach (string member in members)
                 {
-                    string pub = await GetPublicKeyAsync(conn, member);
-                    if (pub == null)
-                        pub = "";
+                    string pub = "";
+                    if (publicKeys.ContainsKey(member))
+                        pub = publicKeys[member];
 
                     string has = "0";
                     if (ChatService.IsMember(haveKey, member))

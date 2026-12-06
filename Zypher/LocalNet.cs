@@ -25,11 +25,16 @@ namespace Zypher
         public long SentCount { get; set; }
         public long ReceivedCount { get; set; }
 
+        // One send at a time on this connection, so two messages can't mix their bytes and the
+        // numbers (SentCount) go out in order. (A SemaphoreSlim works with await; lock doesn't.)
+        public SemaphoreSlim SendLock { get; }
+
         public Peer(string user, Socket socket, byte[] key)
         {
             User = user;
             Socket = socket;
             Key = key;
+            SendLock = new SemaphoreSlim(1, 1);
         }
     }
 
@@ -98,6 +103,9 @@ namespace Zypher
         private const int PingEverySeconds = 30;    // I say PING this often, so a quiet but alive app isn't dropped
         private const int PeerTimeoutSeconds = 90;  // nothing at all for this long = the other app is gone
         private static int greetings;               // how many greetings are running now (inside lock gate)
+        private const int MaxGreetingBytes = 1024;  // before the other app proved who it is, a message is tiny (HELLO / PROOF)
+        private const int MaxPeerBytes = 1000000;   // after that: a chat message
+        private const int SendSeconds = 10;         // an app that doesn't take a message within this is dropped
 
         private static Socket listener;
         private static int myPort;
@@ -105,7 +113,14 @@ namespace Zypher
         private static bool running;
 
         // True while the server can't be reached.
-        public static bool Offline { get; private set; }
+        // volatile: several tasks read and change it at the same time, and every one must see the newest value
+        // (not an old copy kept in a CPU register). Changing it together with a check is done inside lock (gate).
+        private static volatile bool offline;
+        public static bool Offline
+        {
+            get { return offline; }
+            private set { offline = value; }
+        }
 
         public static int NearbyCount
         {
@@ -175,7 +190,11 @@ namespace Zypher
             running = false;
             UserSession.Connection.Disconnected -= OnServerLost;
             if (stop != null)
-                stop.Cancel();   // every loop stops
+            {
+                stop.Cancel();    // every loop stops
+                stop.Dispose();   // and its resources are freed
+                stop = null;
+            }
 
             try
             {
@@ -203,12 +222,17 @@ namespace Zypher
 
         private static void OnServerLost()
         {
-            if (!running || Offline)
-                return;
-            Offline = true;
+            CancellationToken token;
+            lock (gate)
+            {
+                // Check and change together, so two "lost" events at once can't both start the loops.
+                if (!running || Offline || stop == null)
+                    return;
+                Offline = true;
+                token = stop.Token;
+            }
             RaiseStateChanged();
 
-            CancellationToken token = stop.Token;
             Task scanning = ScanLoopAsync(token);
             Task reconnecting = ReconnectLoopAsync(token);
         }
@@ -316,7 +340,9 @@ namespace Zypher
             }
 
             foreach (Peer p in copy)
-                SendToPeer(p, SignedLine(p, conv, secret));
+            {
+                Task sending = SendSignedAsync(p, conv, secret);   // all the apps at the same time
+            }
 
             // Show it in my own chat. 0 = it has no number yet (the server gives it one later).
             UserSession.Connection.InjectLine("MSG|" + conv + "|0|" + me + "|" + secret);
@@ -524,14 +550,14 @@ namespace Zypher
 
                 string me = UserSession.Username;
                 string nonceA = NewNonce();
-                SendRaw(socket, Hello + me + "|" + nonceA);
+                await SendRawAsync(socket, Hello + me + "|" + nonceA);
 
                 // The answer: HELLO|2|user|nonceB|proof
                 string answer;
                 using (CancellationTokenSource wait = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
                     wait.CancelAfter(2000);
-                    answer = await ReadMessageAsync(socket, wait.Token);
+                    answer = await ReadMessageAsync(socket, MaxGreetingBytes, wait.Token);
                 }
                 if (answer == null || !answer.StartsWith(Hello))
                 {
@@ -563,7 +589,7 @@ namespace Zypher
                 }
 
                 // Now I prove who I am.
-                SendRaw(socket, "PROOF|" + Mac(key, ProofText("hello", me, user, nonceA, nonceB)));
+                await SendRawAsync(socket, "PROOF|" + Mac(key, ProofText("hello", me, user, nonceA, nonceB)));
                 AddPeer(user, socket, SessionKey(key, nonceA, nonceB));
                 return user;
             }
@@ -611,8 +637,10 @@ namespace Zypher
         // "192.168.1.23" or "192.168.1.23:5051". Returns a sentence to show the user.
         public static async Task<string> ConnectByIpAsync(string typed)
         {
-            if (!running)
+            CancellationTokenSource source = stop;   // Stop() may set it to null at any moment
+            if (!running || source == null)
                 return "Log in first.";
+            CancellationToken token = source.Token;
             if (typed == null)
                 typed = "";
             typed = typed.Trim();
@@ -647,7 +675,7 @@ namespace Zypher
                     continue;   // that's this app
 
                 IPEndPoint address = new IPEndPoint(ip, p);
-                string user = await TryConnectAsync(address, stop.Token, 2000);
+                string user = await TryConnectAsync(address, token, 2000);
                 if (user == null)
                     continue;
 
@@ -714,7 +742,7 @@ namespace Zypher
                 using (CancellationTokenSource wait = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
                     wait.CancelAfter(2000);
-                    hello = await ReadMessageAsync(socket, wait.Token);
+                    hello = await ReadMessageAsync(socket, MaxGreetingBytes, wait.Token);
                 }
                 if (hello == null || !hello.StartsWith(Hello))
                 {
@@ -734,7 +762,7 @@ namespace Zypher
                 if (string.Equals(user, me, StringComparison.OrdinalIgnoreCase))
                 {
                     // Another copy of me: just tell it my name, so it knows (no peer is added).
-                    SendRaw(socket, Hello + me + "|" + nonceB + "|-");
+                    await SendRawAsync(socket, Hello + me + "|" + nonceB + "|-");
                     Close(socket);
                     return;
                 }
@@ -747,14 +775,14 @@ namespace Zypher
                     return;
                 }
 
-                SendRaw(socket, Hello + me + "|" + nonceB + "|" + Mac(key, ProofText("answer", me, user, nonceA, nonceB)));
+                await SendRawAsync(socket, Hello + me + "|" + nonceB + "|" + Mac(key, ProofText("answer", me, user, nonceA, nonceB)));
 
                 // PROOF|code
                 string proof;
                 using (CancellationTokenSource wait = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
                     wait.CancelAfter(2000);
-                    proof = await ReadMessageAsync(socket, wait.Token);
+                    proof = await ReadMessageAsync(socket, MaxGreetingBytes, wait.Token);
                 }
                 if (proof == null || !proof.StartsWith("PROOF|") ||
                     !SameMac(proof.Substring(6), Mac(key, ProofText("hello", user, me, nonceA, nonceB))))
@@ -820,7 +848,7 @@ namespace Zypher
                     using (CancellationTokenSource wait = new CancellationTokenSource())
                     {
                         wait.CancelAfter(PeerTimeoutSeconds * 1000);
-                        line = await ReadMessageAsync(peer.Socket, wait.Token);
+                        line = await ReadMessageAsync(peer.Socket, MaxPeerBytes, wait.Token);
                     }
                     if (line == null)
                         break;
@@ -892,26 +920,52 @@ namespace Zypher
                         list.Add(p);
                 }
                 foreach (Peer p in list)
-                    SendToPeer(p, "PING");
+                {
+                    Task sending = SendToPeerAsync(p, "PING");
+                }
             }
         }
 
         // =================== THE [LENGTH][TEXT] FRAMING ===================
 
-        private static void SendToPeer(Peer peer, string message)
+        // A chat message: numbered and signed INSIDE the peer's send lock, so the numbers go out in order.
+        private static async Task SendSignedAsync(Peer peer, int conv, string secret)
         {
+            await peer.SendLock.WaitAsync();
             try
             {
-                SendRaw(peer.Socket, message);
+                await SendRawAsync(peer.Socket, SignedLine(peer, conv, secret));
             }
             catch
             {
                 Close(peer.Socket);   // its read loop will notice and remove it
             }
+            finally
+            {
+                peer.SendLock.Release();
+            }
         }
 
-        // lock: two threads sending to the same app can't mix their bytes together.
-        private static void SendRaw(Socket socket, string message)
+        private static async Task SendToPeerAsync(Peer peer, string message)
+        {
+            await peer.SendLock.WaitAsync();
+            try
+            {
+                await SendRawAsync(peer.Socket, message);
+            }
+            catch
+            {
+                Close(peer.Socket);
+            }
+            finally
+            {
+                peer.SendLock.Release();
+            }
+        }
+
+        // Sends [length][text] without blocking a thread, with a time limit: a slow or stuck app
+        // can't make my app wait forever (it throws, and the caller closes that connection).
+        private static async Task SendRawAsync(Socket socket, string message)
         {
             byte[] text = Encoding.UTF8.GetBytes(message);
             byte[] length = BitConverter.GetBytes(text.Length);
@@ -919,22 +973,27 @@ namespace Zypher
             Array.Copy(length, 0, packet, 0, 4);
             Array.Copy(text, 0, packet, 4, text.Length);
 
-            lock (socket)
+            using (CancellationTokenSource timer = new CancellationTokenSource(TimeSpan.FromSeconds(SendSeconds)))
             {
                 int sent = 0;
                 while (sent < packet.Length)
-                    sent = sent + socket.Send(packet, sent, packet.Length - sent, SocketFlags.None);
+                {
+                    ReadOnlyMemory<byte> rest = new ReadOnlyMemory<byte>(packet, sent, packet.Length - sent);
+                    sent = sent + await socket.SendAsync(rest, SocketFlags.None, timer.Token);
+                }
             }
         }
 
-        private static async Task<string> ReadMessageAsync(Socket socket, CancellationToken token)
+        // maxLength: the biggest message allowed now. Before the other app proved who it is, only a tiny
+        // one (MaxGreetingBytes), so a stranger can't make my app reserve 1MB just by saying "1MB is coming".
+        private static async Task<string> ReadMessageAsync(Socket socket, int maxLength, CancellationToken token)
         {
             byte[] lengthBuffer = new byte[4];
             if (!await ReceiveExactAsync(socket, lengthBuffer, token))
                 return null;
 
             int length = BitConverter.ToInt32(lengthBuffer, 0);
-            if (length < 0 || length > 1000000)
+            if (length < 0 || length > maxLength)
                 return null;
 
             byte[] buffer = new byte[length];

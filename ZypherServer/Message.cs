@@ -4,8 +4,8 @@ using System.IO;
 namespace ZypherServer
 {
     // One message of a chat, as it is stored in the chat_messages table.
-    // The server can't read it: Content is encrypted text ("ENC1:..."), or the name of an
-    // encrypted photo file, depending on Kind.
+    // The server can't read it: Content is encrypted text ("ENC2:...", or "ENC1:..." in old messages),
+    // or the name of an encrypted photo file, depending on Kind.
     internal class Message
     {
         public long Id { get; }
@@ -38,7 +38,7 @@ namespace ZypherServer
 
         // The line the app gets for this message when it opens the chat:
         //   HIST|chat|id|sender|text        HISTGIF|...|link        HISTPOLL|...|poll
-        //   HISTIMG|...|ENC2:photo          HISTONCE|...|pending/opened
+        //   HISTPHOTO|chat|id|sender        HISTONCE|...|pending/opened
         // imageFolder = where the photo files are kept.
         public string ToHistoryLine(string imageFolder)
         {
@@ -57,11 +57,12 @@ namespace ZypherServer
             }
             if (Kind == "image")
             {
+                // Only "there is a photo here", NOT the photo: 50 photos of up to 3MB each would make one
+                // answer of hundreds of MB. The app asks for each photo on its own with GETIMG|chat|id.
                 string path = Path.Combine(imageFolder, Path.GetFileName(Content));
                 if (!File.Exists(path))
                     return "HIST|" + start + "[photo no longer available]";
-
-                return "HISTIMG|" + start + PhotoPrefix(path) + Convert.ToBase64String(File.ReadAllBytes(path));
+                return "HISTPHOTO|" + start.TrimEnd('|');
             }
             return "HIST|" + start + Content;
         }

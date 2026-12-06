@@ -17,15 +17,20 @@ namespace ZypherTrainer
     // Result:
     //     C:\Users\<you>\ZypherAI\document-classifier.json  our trained model (later copied into the app)
     //
-    // Steps: 1. read the pictures  2. split them: 80% to learn from, 20% to test on (never seen while learning)
-    //        3. 1000 numbers per picture (MobileNetV2)  4. train  5. test: confusion matrix, precision, recall
-    //        6. save the model
+    // Steps: 1. read the pictures  2. split them into three groups, for each kind separately:
+    //             60% TRAIN       - the model learns from these
+    //             20% VALIDATION  - used to choose the threshold (never learned from)
+    //             20% TEST        - used ONLY for the final result (never learned from, never used for any choice),
+    //                               so the result is honest: nothing was tuned to fit these pictures
+    //        3. 1000 numbers per picture (MobileNetV2)  4. train  5. choose the threshold on validation
+    //        6. the final result on test: confusion matrix, precision, recall  7. save the model
     internal class Program
     {
         private const int Epochs = 500;
         private const float LearningRate = 0.05f;
         private const float L2 = 0.01f;
-        private const double TestShare = 0.2;   // 20% of each kind is kept aside for testing
+        private const double TestShare = 0.2;         // 20% of each kind is kept aside for the final test
+        private const double ValidationShare = 0.2;   // 20% of each kind for choosing the threshold
         private const int Seed = 42;            // the same "random" split every run, so results can be compared
 
         private static int Main(string[] args)
@@ -51,17 +56,20 @@ namespace ZypherTrainer
                 return 1;
             }
 
-            // 2. Split each kind 80/20, so both kinds are in the test.
+            // 2. Split each kind 60/20/20, so both kinds are in validation and in the test.
             Random random = new Random(Seed);
             Shuffle(documents, random);
             Shuffle(photos, random);
             List<string> trainFiles = new List<string>();
             List<int> trainLabels = new List<int>();
+            List<string> validationFiles = new List<string>();
+            List<int> validationLabels = new List<int>();
             List<string> testFiles = new List<string>();
             List<int> testLabels = new List<int>();
-            Split(documents, 1, trainFiles, trainLabels, testFiles, testLabels);
-            Split(photos, 0, trainFiles, trainLabels, testFiles, testLabels);
-            Console.WriteLine("Training on " + trainFiles.Count + " pictures, testing on " + testFiles.Count + ".");
+            Split(documents, 1, trainFiles, trainLabels, validationFiles, validationLabels, testFiles, testLabels);
+            Split(photos, 0, trainFiles, trainLabels, validationFiles, validationLabels, testFiles, testLabels);
+            Console.WriteLine("Training on " + trainFiles.Count + " pictures, choosing the threshold on " +
+                validationFiles.Count + ", testing on " + testFiles.Count + ".");
 
             using (ImageFeatures extractor = new ImageFeatures(modelPath))
             {
@@ -71,6 +79,9 @@ namespace ZypherTrainer
                 List<float[]> trainFeatures = new List<float[]>();
                 List<int> trainKept = new List<int>();
                 ReadAll(extractor, trainFiles, trainLabels, trainFeatures, trainKept, null);
+                List<float[]> validationFeatures = new List<float[]>();
+                List<int> validationKept = new List<int>();
+                ReadAll(extractor, validationFiles, validationLabels, validationFeatures, validationKept, null);
                 List<float[]> testFeatures = new List<float[]>();
                 List<int> testKept = new List<int>();
                 List<string> testKeptFiles = new List<string>();
@@ -82,23 +93,20 @@ namespace ZypherTrainer
                 DocumentModel model = new DocumentModel();
                 model.Train(trainFeatures, trainKept, Epochs, LearningRate, L2);
 
-                // 5. How good is it?
+                // 5. Choose the threshold on the VALIDATION pictures (not on the test).
                 Console.WriteLine();
                 Console.WriteLine("=== On the TRAINING pictures (it has seen these) ===");
                 Report(model, trainFeatures, trainKept, 0.5f);
-                Console.WriteLine();
-                Console.WriteLine("=== On the TEST pictures (never seen - this is the real result) ===");
-                Report(model, testFeatures, testKept, 0.5f);
 
                 Console.WriteLine();
-                Console.WriteLine("Choosing the threshold (score >= threshold -> \"document\"):");
+                Console.WriteLine("Choosing the threshold on the VALIDATION pictures (score >= threshold -> \"document\"):");
                 Console.WriteLine("  threshold  precision  recall  missed docs  false alarms");
                 float[] thresholds = { 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f };
                 float best = 0.5f;
-                int[] bestM = Confusion(model, testFeatures, testKept, best);
+                int[] bestM = Confusion(model, validationFeatures, validationKept, best);
                 foreach (float t in thresholds)
                 {
-                    int[] m = Confusion(model, testFeatures, testKept, t);
+                    int[] m = Confusion(model, validationFeatures, validationKept, t);
                     Console.WriteLine("  " + t.ToString("0.0").PadRight(11) + Percent(Precision(m)).PadRight(11) +
                         Percent(Recall(m)).PadRight(8) + m[2].ToString().PadRight(13) + m[1]);
                     if (IsBetterThreshold(m, t, bestM, best))
@@ -114,6 +122,11 @@ namespace ZypherTrainer
                 model.Threshold = best;
                 Console.WriteLine("Chosen threshold: " + best.ToString("0.0") +
                     "  (highest recall, then highest precision, then closest to 0.5)");
+
+                // 6. The final result, with the chosen threshold, on pictures that were never used for anything.
+                Console.WriteLine();
+                Console.WriteLine("=== On the TEST pictures (never seen, never used to choose - this is the real result) ===");
+                Report(model, testFeatures, testKept, model.Threshold);
 
                 Console.WriteLine();
                 Console.WriteLine("Test pictures it got wrong:");
@@ -134,7 +147,7 @@ namespace ZypherTrainer
                 if (!any)
                     Console.WriteLine("  none");
 
-                // 6. Save.
+                // 7. Save.
                 string json = JsonSerializer.Serialize(model);
                 File.WriteAllText(outputPath, json);
                 Console.WriteLine();
@@ -178,10 +191,12 @@ namespace ZypherTrainer
             return Path.GetFileName(file).ToLowerInvariant().StartsWith("synthetic_");
         }
 
-        private static void Split(List<string> files, int label, List<string> trainFiles, List<int> trainLabels,
+        private static void Split(List<string> files, int label,
+            List<string> trainFiles, List<int> trainLabels,
+            List<string> validationFiles, List<int> validationLabels,
             List<string> testFiles, List<int> testLabels)
         {
-            // Only REAL photos can go to the test.
+            // Only REAL photos can go to validation and to the test.
             int realCount = 0;
             foreach (string f in files)
             {
@@ -189,17 +204,27 @@ namespace ZypherTrainer
                     realCount++;
             }
             int testCount = (int)Math.Round(realCount * TestShare);
-            if (testCount < 1 && realCount > 1)
+            if (testCount < 1 && realCount > 2)
                 testCount = 1;
+            int validationCount = (int)Math.Round(realCount * ValidationShare);
+            if (validationCount < 1 && realCount > 2)
+                validationCount = 1;
 
-            int testsTaken = 0;
+            int testsTaken = 0, validationsTaken = 0;
             for (int i = 0; i < files.Count; i++)
             {
-                if (!IsSynthetic(files[i]) && testsTaken < testCount)
+                bool real = !IsSynthetic(files[i]);
+                if (real && testsTaken < testCount)
                 {
                     testsTaken++;
                     testFiles.Add(files[i]);
                     testLabels.Add(label);
+                }
+                else if (real && validationsTaken < validationCount)
+                {
+                    validationsTaken++;
+                    validationFiles.Add(files[i]);
+                    validationLabels.Add(label);
                 }
                 else
                 {

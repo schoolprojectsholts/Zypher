@@ -23,8 +23,8 @@ namespace ZypherServer
     //   REGISTER / FORGOT 1 email per minute and 5 per hour to the same address/user,
     //                     10 emails per hour from one IP address
     //   REGISTER          20 failed sign-ups from one IP address in 10 minutes -> that IP is locked
-    //                     (a failed sign-up says "Username or email is already taken", so without
-    //                     this limit someone could test thousands of names to find who has an account)
+    //                     (the answer is the same for every reason, but a refused sign-up still hints
+    //                     that a name or email is in use, so without this limit someone could test thousands)
     //
     //
     // After login (CheckCommandLimitsAsync):
@@ -290,6 +290,7 @@ namespace ZypherServer
                 case "SESSION": return 5;
                 case "IMG": return 20;           // photos are saved to the disk
                 case "IMGONCE": return 20;
+                case "GETIMG": return 300;       // photos of the history, one by one (each is read from the disk)
                 case "SETAVATAR": return 10;
                 case "SETGROUPAVATAR": return 10;
                 case "DM": return 20;            // new chats

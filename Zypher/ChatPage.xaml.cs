@@ -970,6 +970,8 @@ namespace Zypher
                 OnTextLine(line.Split('|', 5), line.StartsWith("MSG|"));
             else if (line.StartsWith("IMG|") || line.StartsWith("HISTIMG|"))
                 OnPhotoLine(line.Split('|', 5), line.StartsWith("IMG|"));
+            else if (line.StartsWith("HISTPHOTO|"))
+                OnHistoryPhotoLine(line.Split('|', 4));
             else if (line.StartsWith("GIF|") || line.StartsWith("HISTGIF|"))
                 OnGifLine(line.Split('|', 5), line.StartsWith("GIF|"));
             else if (line.StartsWith("SENDERR|"))
@@ -1167,6 +1169,63 @@ namespace Zypher
         }
 
         // IMG|chat|id|sender|ENC2:...   (the photo's bytes, encrypted)
+        // HISTPHOTO|chat|id|sender : a photo in the history. The photo itself isn't in the line (that would make
+        // the history huge): a "loading" line is shown in its place, and the photo is asked for with GETIMG.
+        private void OnHistoryPhotoLine(string[] parts)
+        {
+            long id;
+            if (!IsThisChat(parts, 4) || !long.TryParse(parts[2], out id))
+                return;
+            string sender = parts[3];
+            TextMessage placeholder = new TextMessage(sender, id, "📷 Loading photo...");
+            AddItem(placeholder);
+            Task loading = LoadHistoryPhotoAsync(placeholder, sender, id);
+        }
+
+        // Asks the server for one photo and puts it where its "loading" line is.
+        private async Task LoadHistoryPhotoAsync(TextMessage placeholder, string sender, long id)
+        {
+            ChatItem item;
+            try
+            {
+                string reply = await UserSession.Connection.RequestAsync("GETIMG|" + conversationId + "|" + id);
+                if (reply == null || !reply.StartsWith("IMGDATA|"))
+                {
+                    item = new TextMessage(sender, id, "[photo no longer available]");
+                }
+                else
+                {
+                    string content = reply.Substring(8);
+                    byte[] bytes = null;
+                    if (ChatCrypto.IsEncrypted(content))
+                        bytes = ChatCrypto.DecryptBytes(conversationId, sender, content);
+                    else
+                        bytes = Convert.FromBase64String(content);   // a very old photo, from before encryption
+
+                    if (bytes == null)
+                        item = new TextMessage(sender, id, CantUnlockText(sender, content));
+                    else
+                        item = new PhotoMessage(sender, id, ChatItem.PictureFromBytes(bytes));
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+                item = new TextMessage(sender, id, "[the photo couldn't be loaded]");
+            }
+
+            MainThread.BeginInvokeOnMainThread(() =>
+            {
+                int index = items.IndexOf(placeholder);
+                if (index < 0)
+                    return;   // the chat was closed or reloaded meanwhile
+                item.SetNamesOn(namesOn);
+                item.LoadProfile();
+                items[index] = item;
+                RecomputeRuns();
+            });
+        }
+
         private void OnPhotoLine(string[] parts, bool live)
         {
             long id;

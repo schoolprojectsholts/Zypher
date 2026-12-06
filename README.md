@@ -43,7 +43,7 @@ The real passwords and keys are **never** in the code or on GitHub. The server r
 | `DbUser`, `DbPassword` | The database user from step 2 | The server stops with a message |
 | `CertPassword` | Any long password you choose – it locks `server.pfx` | The server stops with a message |
 | `CodeSecret` | At least 16 random characters – the key for the email codes' HMAC | The server stops with a message |
-| `SmtpUser`, `SmtpPass`, `FromAddress` | A Gmail address and its **App password** (Google account → Security → App passwords) – sends the sign-up and password-reset codes | No emails: sign-up / reset can't be completed |
+| `SmtpUser`, `SmtpPass`, `FromAddress` | A Gmail address and its **App password** (Google account → Security → App passwords) – sends the sign-up and password-reset codes | No emails: sign-up / reset answer with an error (the codes are never printed in the console) |
 | `GiphyApiKey` | A free key from developers.giphy.com | GIF search is off |
 | `GoogleClientId`, `GoogleClientSecret` | A Google OAuth client (type **Desktop app**) – the button is shown on Windows only | "Sign in with Google" is off |
 
@@ -102,6 +102,6 @@ When a photo is about to be sent, a model **on the device** checks if it is a pi
 | `Access denied ... (using password: YES)` | `DbPassword` in `secrets.txt` is not the user's password |
 | The app says the server isn't running | Check that the server console is open and that the address on the login page is right |
 | "The server's certificate changed" | Trust the new one only if you created a new `server.pfx` yourself |
-| "Too many wrong tries" | Login is locked for 10 minutes after 5 wrong passwords (restarting the server clears it) |
+| "Too many wrong tries" | After 5 wrong passwords from one device's IP address, that username is locked **from that IP** for 10 minutes (30 wrong tries from all addresses lock it everywhere). The tries are saved in the `rate_attempts` table, so **restarting the server does not clear them** – wait 10 minutes |
 | No emails arrive | Check `SmtpUser` / `SmtpPass` (it must be a Gmail **App password**) and the spam folder |
 | `[AI] Could not load the models` in the Debug output | The two files are missing from `Zypher\Resources\Raw\` – copy them and rebuild |

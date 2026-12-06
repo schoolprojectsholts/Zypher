@@ -19,6 +19,10 @@ namespace ZypherServer
     //   GUPD|chat                     the group's picture or bio changed
     internal static class ChatService
     {
+        // The same answer for "no such user" everywhere (DM, group, profile) - it doesn't repeat the name back,
+        // and the DM limit (20 a minute, RateLimits.cs) makes checking many names slow.
+        public const string NoSuchUser = "Couldn't find that user. Check the username";
+
         // =================== SETUP ===================
 
         internal static async Task InitExtrasAsync(MySqlConnection conn)
@@ -511,7 +515,7 @@ namespace ZypherServer
         // =================== COMMANDS THAT GET AN ANSWER ===================
 
         // DELMSG|chat|id   DELCHAT|chat   LEAVEGROUP|chat   GINFO|chat   SETGROUP|chat|bio
-        // SETGROUPAVATAR|chat|base64   SETTTL|chat|seconds   VIEWONCE|chat|id
+        // SETGROUPAVATAR|chat|base64   SETTTL|chat|seconds   VIEWONCE|chat|id   GETIMG|chat|id
         internal static async Task<string> HandleExtraCommandAsync(string username, string line)
         {
             string[] p = line.Split('|', 3);
@@ -531,6 +535,7 @@ namespace ZypherServer
                 case "SETGROUPAVATAR": return await SetGroupAvatarAsync(username, convId, rest.Trim());
                 case "SETTTL": return await SetTimerAsync(username, convId, rest.Trim());
                 case "VIEWONCE": return await ViewOncePhotoAsync(username, convId, rest.Trim());
+                case "GETIMG": return await GetPhotoAsync(username, convId, rest.Trim());
                 default: return "ERR|Unknown command";
             }
         }
@@ -921,6 +926,48 @@ namespace ZypherServer
             }
         }
 
+        // =================== PHOTOS ===================
+
+        // GETIMG|chat|messageId -> IMGDATA|ENC2:photo   (one photo of the chat history, see Message.ToHistoryLine)
+        // Only for members of the chat, and only for a normal photo (view-once photos use VIEWONCE).
+        private static async Task<string> GetPhotoAsync(string username, int convId, string idText)
+        {
+            long msgId;
+            if (!long.TryParse(idText, out msgId))
+                return "ERR|Photo not found";
+
+            string content = null;
+            using (MySqlConnection conn = await Database.OpenAsync())
+            {
+                List<string> members = await GetMembersAsync(conn, convId);
+                if (!IsMember(members, username))
+                    return "ERR|Chat not found";
+
+                using (MySqlCommand sel = new MySqlCommand(
+                    "SELECT content FROM chat_messages WHERE id=@i AND conversation_id=@c AND kind='image';", conn))
+                {
+                    sel.Parameters.AddWithValue("@i", msgId);
+                    sel.Parameters.AddWithValue("@c", convId);
+                    object value = await sel.ExecuteScalarAsync();
+                    if (value != null && value != DBNull.Value)
+                        content = Convert.ToString(value);
+                }
+            }
+            if (content == null)
+                return "ERR|Photo not found";
+
+            string path = Path.Combine(Program.ImageFolder, Path.GetFileName(content));
+            try
+            {
+                byte[] bytes = await File.ReadAllBytesAsync(path);   // async: doesn't block a thread while reading
+                return "IMGDATA|" + Message.PhotoPrefix(path) + Convert.ToBase64String(bytes);
+            }
+            catch (IOException)
+            {
+                return "ERR|This photo is no longer available";
+            }
+        }
+
         // =================== VIEW-ONCE PHOTOS ===================
 
         // VIEWONCE|chat|messageId : a receiver opens the photo. Each person can do it once.
@@ -1145,7 +1192,7 @@ namespace ZypherServer
             {
                 string target = await FindUserAsync(conn, other);
                 if (target == null)
-                    return "ERR|No user named \"" + other + "\"";
+                    return "ERR|" + NoSuchUser;
                 if (Program.SameName(target, me))
                     return "ERR|You can't message yourself";
 
@@ -1201,7 +1248,7 @@ namespace ZypherServer
                 {
                     string found = await FindUserAsync(conn, w);
                     if (found == null)
-                        return "ERR|No user named \"" + w + "\"";
+                        return "ERR|" + NoSuchUser;
                     members.Add(found);
                 }
 

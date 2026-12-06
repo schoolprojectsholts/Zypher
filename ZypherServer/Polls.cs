@@ -102,18 +102,27 @@ namespace ZypherServer
         }
 
         // When a chat is opened: the votes of the polls in it (sent after the history lines).
+        // ONE query for the votes of all the chat's polls (before: one query per poll = "N+1").
+        // Only the votes of the polls that were sent now (pollIds) are kept.
         internal static async Task<List<string>> PollVoteLinesAsync(MySqlConnection conn, int convId, List<long> pollIds)
         {
             List<string> lines = new List<string>();
-            foreach (long pollId in pollIds)
+            if (pollIds.Count == 0)
+                return lines;
+
+            using (MySqlCommand cmd = new MySqlCommand(
+                "SELECT v.message_id, v.username, v.choice FROM poll_votes v " +
+                "JOIN chat_messages m ON m.id = v.message_id " +
+                "WHERE m.conversation_id=@c AND m.kind='poll';", conn))
             {
-                using (MySqlCommand cmd = new MySqlCommand("SELECT username, choice FROM poll_votes WHERE message_id=@i;", conn))
+                cmd.Parameters.AddWithValue("@c", convId);
+                using (MySqlDataReader r = await cmd.ExecuteReaderAsync())
                 {
-                    cmd.Parameters.AddWithValue("@i", pollId);
-                    using (MySqlDataReader r = await cmd.ExecuteReaderAsync())
+                    while (await r.ReadAsync())
                     {
-                        while (await r.ReadAsync())
-                            lines.Add("PVOTE|" + convId + "|" + pollId + "|" + r.GetString(0) + "|" + r.GetInt32(1));
+                        long pollId = r.GetInt64(0);
+                        if (pollIds.Contains(pollId))
+                            lines.Add("PVOTE|" + convId + "|" + pollId + "|" + r.GetString(1) + "|" + r.GetInt32(2));
                     }
                 }
             }

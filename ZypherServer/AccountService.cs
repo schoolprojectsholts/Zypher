@@ -18,6 +18,10 @@ namespace ZypherServer
     internal static class AccountService
     {
         public const int CodeMinutes = 10;      // how long a code stays valid
+
+        // One answer for every reason a sign-up is refused (name taken, email taken, someone else signing up
+        // with it right now), so the answer doesn't tell a stranger which usernames or emails exist.
+        public const string CantRegister = "This username or email can't be used. Choose another, or log in if you already have an account";
         private const int MaxCodeTries = 5;     // wrong guesses allowed per code
 
         private static byte[] codeKey;          // the secret key for the codes' HMAC (from CodeSecret)
@@ -180,7 +184,7 @@ namespace ZypherServer
                         chk.Parameters.AddWithValue("@u", username);
                         chk.Parameters.AddWithValue("@e", email);
                         if (Convert.ToInt32(await chk.ExecuteScalarAsync()) > 0)
-                            return "ERR|Username or email is already taken";
+                            return "ERR|" + CantRegister;
                     }
 
                     // An earlier sign-up with the same name or email that was never finished (verified=0):
@@ -196,7 +200,7 @@ namespace ZypherServer
                         pending.Parameters.AddWithValue("@e", email);
                         pending.Parameters.AddWithValue("@fresh", DateTime.UtcNow.AddMinutes(-CodeMinutes));
                         if (Convert.ToInt32(await pending.ExecuteScalarAsync()) > 0)
-                            return "ERR|Someone is signing up with this name or email right now. Try again in " + CodeMinutes + " minutes";
+                            return "ERR|" + CantRegister;
                     }
 
                     using (MySqlCommand clean = new MySqlCommand(

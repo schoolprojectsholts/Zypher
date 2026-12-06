@@ -33,7 +33,8 @@ namespace ZypherServer
         private const int Port = 5000;
 
         // Email settings, used to send verification codes (Gmail, with an "App password").
-        // If SmtpUser is empty, the codes are printed in this console instead (good for testing).
+        // If SmtpUser is empty, codes can't be sent: sign-up and password reset answer with an error.
+        // (The codes are never printed in the console: anyone watching the screen could use them.)
         private const string SmtpHost = "smtp.gmail.com";
         private const int SmtpPort = 587;
 
@@ -259,7 +260,7 @@ namespace ZypherServer
                 if (GiphyApiKey == "")
                     Console.WriteLine("[SERVER] GIPHY key not set: GIF search is turned off.");
                 if (SmtpUser == "")
-                    Console.WriteLine("[SERVER] Email not configured: verification codes will be printed here.");
+                    Console.WriteLine("[SERVER] Email not configured (SmtpUser in secrets.txt): sign-up and password reset will not work.");
             }
             catch (Exception ex)
             {
@@ -283,8 +284,9 @@ namespace ZypherServer
         {
             if (SmtpUser == "")
             {
-                Console.WriteLine("[DEV] " + mail.Purpose + " code for " + mail.To + ": " + mail.Code);
-                return true;
+                // No email account set: the code is NOT shown anywhere, the app gets an error.
+                Console.WriteLine("[MAIL] Can't send " + mail.ToString() + ": email is not configured in secrets.txt.");
+                return false;
             }
 
             try
@@ -394,6 +396,7 @@ namespace ZypherServer
                     // Chat settings and deleting (ChatService.cs)
                     case "SETTTL":
                     case "VIEWONCE":
+                    case "GETIMG":
                     case "DELMSG":
                     case "DELCHAT":
                     case "LEAVEGROUP":
@@ -491,7 +494,7 @@ namespace ZypherServer
                 if (who != "")
                     target = await ChatService.FindUserAsync(conn, who);
                 if (target == null)
-                    return "ERR|No user named \"" + who + "\"";
+                    return "ERR|" + ChatService.NoSuchUser;
 
                 string display = "", bio = "", avatar = "";
                 using (MySqlCommand cmd = new MySqlCommand("SELECT display_name, bio, avatar_file FROM profiles WHERE username=@u;", conn))
