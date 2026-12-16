@@ -525,6 +525,7 @@ namespace Zypher
         // Text for messages that can't be unlocked.
         private const string LockedText = "🔒 This message can't be unlocked on this device.";
         private const string TamperedText = "⚠ This message was changed and can't be trusted.";
+        private const string UnverifiedText = "⚠ Unverified message: it isn't encrypted with this chat's key, so it is not shown.";
 
         // The list on screen shows whatever is in 'items'.
         private ObservableCollection<ChatItem> items = new ObservableCollection<ChatItem>();
@@ -690,6 +691,10 @@ namespace Zypher
                 {
                     string[] f = row.Split('\t');
                     if (f.Length < 2)
+                        continue;
+                    // Both links must be real GIPHY https links (the same check as a GIF that arrives in the chat),
+                    // so a changed answer can't make the app load pictures from any other website.
+                    if (!IsGiphyLink(f[0]) || !IsGiphyLink(f[1]))
                         continue;
 
                     Image picture = new Image();
@@ -1134,6 +1139,8 @@ namespace Zypher
         // What to show when a message can't be unlocked.
         private string CantUnlockText(string sender, string content)
         {
+            if (!ChatCrypto.IsEncrypted(content))
+                return UnverifiedText;   // plain text, the old ENC1 or an unencrypted photo: never shown as real
             if (ChatCrypto.IsTampered(conversationId, sender, content))
                 return TamperedText;
             return LockedText;
@@ -1196,11 +1203,7 @@ namespace Zypher
                 else
                 {
                     string content = reply.Substring(8);
-                    byte[] bytes = null;
-                    if (ChatCrypto.IsEncrypted(content))
-                        bytes = ChatCrypto.DecryptBytes(conversationId, sender, content);
-                    else
-                        bytes = Convert.FromBase64String(content);   // a very old photo, from before encryption
+                    byte[] bytes = ChatCrypto.DecryptBytes(conversationId, sender, content);   // null if not ENC2
 
                     if (bytes == null)
                         item = new TextMessage(sender, id, CantUnlockText(sender, content));
@@ -1234,22 +1237,8 @@ namespace Zypher
             string sender = parts[3];
             string content = parts[4];
 
-            byte[] bytes = null;
-            if (ChatCrypto.IsEncrypted(content))
-            {
-                bytes = ChatCrypto.DecryptBytes(conversationId, sender, content);
-            }
-            else
-            {
-                try
-                {
-                    bytes = Convert.FromBase64String(content);   // a very old photo, from before encryption
-                }
-                catch
-                {
-                    return;
-                }
-            }
+            // Only an ENC2 photo is shown. An unencrypted one could come from a hacked server.
+            byte[] bytes = ChatCrypto.DecryptBytes(conversationId, sender, content);
 
             ChatItem item;
             if (bytes == null)
@@ -1816,13 +1805,27 @@ namespace Zypher
         // A member's public key changed since this phone last saw it. Usually they reinstalled the app or use a
         // new phone, but it could also be the server swapping the key. The warning shows every time the chat
         // opens, until the user compares the security code and confirms it.
+        private HashSet<string> warned = new HashSet<string>();   // each warning once per time the page is open
+
         private void ShowKeyWarnings()
         {
             List<string> changed = ChatCrypto.UnconfirmedIn(conversationId);
             foreach (string name in changed)
             {
+                if (!warned.Add("changed:" + name))
+                    continue;
                 AddItem(new SystemMessage("🔐 " + name + "'s security code changed. This happens when they reinstall the app or use a new device. " +
                     "Until you check it, new chat keys are not shared with them. Compare the code: ⋮ → Security code."));
+            }
+
+            // A first key that was never checked: it is used, but the user is told it isn't verified yet.
+            List<string> notVerified = ChatCrypto.NotVerifiedIn(conversationId);
+            foreach (string name in notVerified)
+            {
+                if (!warned.Add("new:" + name))
+                    continue;
+                AddItem(new SystemMessage("🔓 " + name + "'s security code is not verified yet. Messages are encrypted, but to be sure " +
+                    "nobody (not even the server) is in the middle, compare the code once: ⋮ → Security code."));
             }
         }
 
@@ -1852,8 +1855,9 @@ namespace Zypher
                 string.Join("\n\n", codes);
             await DisplayAlert("Security code", text, "OK");
 
-            // Members whose key changed: confirm only if the code really matched.
+            // Members whose key changed or was never verified: confirm only if the code really matched.
             List<string> changed = ChatCrypto.UnconfirmedIn(conversationId);
+            changed.AddRange(ChatCrypto.NotVerifiedIn(conversationId));
             foreach (string name in changed)
             {
                 bool same = await DisplayAlert("Confirm " + name,

@@ -132,7 +132,14 @@ namespace ZypherServer
                 Console.ReadLine();
                 return;
             }
-            await InitDatabaseAsync();
+            // Without the database nothing works (login, chats, keys), so the server doesn't start half-working.
+            if (!await InitDatabaseAsync())
+            {
+                Console.WriteLine("[SERVER] Fix the database problem above and start the server again.");
+                Console.WriteLine("Press Enter to close.");
+                Console.ReadLine();
+                return;
+            }
             if (!LoadCertificate())                     // the TLS certificate (Net.cs)
             {
                 Console.WriteLine("Press Enter to close.");
@@ -172,7 +179,8 @@ namespace ZypherServer
 
         // =================== DATABASE SETUP ===================
 
-        private static async Task InitDatabaseAsync()
+        // Returns false if MySQL can't be reached or the tables can't be made.
+        private static async Task<bool> InitDatabaseAsync()
         {
             Console.WriteLine("[DB] Connecting as " + Database.UserName);
             if (Database.UserName == "root")
@@ -265,8 +273,10 @@ namespace ZypherServer
             catch (Exception ex)
             {
                 Console.WriteLine("[SERVER] Could not connect to MySQL: " + ex.Message);
-                Console.WriteLine("[SERVER] Sign up / login will not work until this is fixed.");
+                Console.WriteLine("[SERVER] Is MySQL started in XAMPP? Are DbUser / DbPassword in secrets.txt right?");
+                return false;
             }
+            return true;
         }
 
         // Usernames are compared without caring about capital letters ("Adam" = "adam").

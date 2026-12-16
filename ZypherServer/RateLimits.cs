@@ -16,8 +16,8 @@ namespace ZypherServer
     //                     30 wrong passwords for one username from ALL IPs in 10 minutes -> that username is
     //                     locked (stops guessing from many computers; needs many IPs to abuse)
     //                     20 wrong logins from one IP address in 10 minutes -> that IP is locked
-    //   RESUME, GOOGLE,   10 a minute from one IP address (every one of them opens the database,
-    //   GOOGLEID          and GOOGLE also asks Google's server)
+    //   RESUME, GOOGLE,   10 a minute from one IP address, all of them together (every one of them
+    //   GOOGLEID, LOGOUT  opens the database, and GOOGLE also asks Google's server)
     //   VERIFY / RESET    every code allows only 5 wrong guesses (CheckCodeAsync),
     //                     and 20 wrong codes from one IP address in 10 minutes -> that IP is locked
     //   REGISTER / FORGOT 1 email per minute and 5 per hour to the same address/user,
@@ -384,7 +384,7 @@ namespace ZypherServer
                     return new AuthResult("ERR|Too many wrong tries. Wait " + TryMinutes + " minutes and try again", null);
                 }
             }
-            else if (cmd == "RESUME" || cmd == "GOOGLE" || cmd == "GOOGLEID")
+            else if (cmd == "RESUME" || cmd == "GOOGLE" || cmd == "GOOGLEID" || cmd == "LOGOUT")
             {
                 // Counted every time (not only when it fails): each one costs the server work.
                 string preLoginKey = "prelogin-ip:" + ip;

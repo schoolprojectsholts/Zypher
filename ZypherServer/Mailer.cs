@@ -126,6 +126,9 @@ namespace ZypherServer
 
         // An answer can be several lines: "250-first", "250-second", "250 last".
         // The last line has a space after the code instead of a dash.
+        // A real SMTP answer is a few lines; more than MaxReplyChars means something is wrong, so stop reading.
+        private const int MaxReplyChars = 64 * 1024;
+
         private async Task<string> ReadReplyAsync(Stream channel)
         {
             StringBuilder reply = new StringBuilder();
@@ -136,6 +139,8 @@ namespace ZypherServer
                 int n = await channel.ReadAsync(one, 0, 1, Token);
                 if (n == 0)
                     throw new IOException("The mail server closed the connection");
+                if (reply.Length + line.Length > MaxReplyChars)
+                    throw new IOException("The mail server's answer is too long");
 
                 if (one[0] != (byte)'\n')
                 {

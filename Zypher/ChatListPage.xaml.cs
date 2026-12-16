@@ -348,7 +348,7 @@ namespace Zypher
                     what = OneLine(plain, 60);
             }
             else
-                what = content;   // an old message from before encryption
+                what = "⚠ Unverified message";   // not ENC2: never shown as real text
 
             if (string.Equals(sender, UserSession.Username, StringComparison.OrdinalIgnoreCase))
                 return "You: " + what;
@@ -507,6 +507,12 @@ namespace Zypher
             if (username.Length == 0)
             {
                 ShowPanelError("Enter the username of the person you want to message.");
+                return;
+            }
+            // The same rule as on the server: 3-20 letters, digits or _. So no '|' can get into the command.
+            if (!Input.IsValidUsername(username))
+            {
+                ShowPanelError("A username has 3-20 English letters, digits or _.");
                 return;
             }
 

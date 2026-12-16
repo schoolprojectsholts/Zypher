@@ -29,10 +29,22 @@ namespace ZypherServer
     // Old versions stay, so the members can still read the old messages.
     internal partial class Program
     {
-        // Only one SETKEYS at a time, so two phones can't create two different keys for the same chat.
+        // Only one SETKEYS at a time FOR EACH CHAT, so two phones can't create two different keys for the
+        // same chat - while SETKEYS of other chats don't wait for it.
         // It works like lock, but lock can't be used around await. A SemaphoreSlim with 1 place can:
         // WaitAsync() = take the place (or wait for it), Release() = give it back.
-        private static SemaphoreSlim KeyLock = new SemaphoreSlim(1, 1);
+        private static Dictionary<int, SemaphoreSlim> KeyLocks = new Dictionary<int, SemaphoreSlim>();
+
+        // The lock of one chat (made the first time it is needed). The dictionary itself is guarded by lock.
+        private static SemaphoreSlim KeyLockFor(int convId)
+        {
+            lock (KeyLocks)
+            {
+                if (!KeyLocks.ContainsKey(convId))
+                    KeyLocks[convId] = new SemaphoreSlim(1, 1);
+                return KeyLocks[convId];
+            }
+        }
 
         private static async Task InitKeysAsync(MySqlConnection conn)
         {
@@ -383,14 +395,15 @@ namespace ZypherServer
             if (parts.Length != 2 || !int.TryParse(parts[0], out version))
                 return "ERR|Bad keys";
 
-            await KeyLock.WaitAsync();
+            SemaphoreSlim chatLock = KeyLockFor(convId);
+            await chatLock.WaitAsync();
             try
             {
                 reply = await SaveChatKeysAsync(username, convId, version, parts[1], told);
             }
             finally
             {
-                KeyLock.Release();   // always give the place back, even after an error
+                chatLock.Release();   // always give the place back, even after an error
             }
 
             // Tell them only AFTER the lock is released: sending to an app can be slow (a phone on a
@@ -400,7 +413,7 @@ namespace ZypherServer
             return reply;
         }
 
-        // The work of SETKEYS. Runs while holding KeyLock, so it only talks to the database.
+        // The work of SETKEYS. Runs while holding the chat's lock, so it only talks to the database.
         private static async Task<string> SaveChatKeysAsync(string username, int convId, int version, string data, List<string> told)
         {
             using (MySqlConnection conn = await Database.OpenAsync())

@@ -190,6 +190,7 @@ namespace ZypherServer
             // Read until the answer is complete (or the website closes the connection).
             // The headers are read only ONCE, to learn how long the answer will be. After that every piece is
             // only added, not copied and searched again: O(n) instead of O(n^2) for a big answer.
+            const int MaxAnswerBytes = 2 * 1024 * 1024;   // 2MB
             MemoryStream data = new MemoryStream();
             byte[] buffer = new byte[16 * 1024];
             long total = HttpResponse.HeadersMissing;   // the full length of the answer, when the headers say it
@@ -212,6 +213,11 @@ namespace ZypherServer
                 if (n == 0)
                     break;   // the website closed the connection
                 data.Write(buffer, 0, n);
+
+                // A ceiling: GIPHY and Google answers are a few KB. A website (or someone pretending to be it)
+                // that keeps sending must not fill the server's memory until the time limit ends.
+                if (data.Length > MaxAnswerBytes)
+                    throw new IOException("The answer is bigger than " + MaxAnswerBytes + " bytes");
 
                 if (total == HttpResponse.HeadersMissing)
                     total = HttpResponse.TotalLength(data.ToArray(), out chunked);   // only until the headers have arrived

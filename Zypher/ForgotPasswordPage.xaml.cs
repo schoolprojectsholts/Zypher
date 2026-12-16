@@ -25,6 +25,12 @@ namespace Zypher
                 ShowError("Please enter your username or email.");
                 return;
             }
+            // A valid username or email can't contain '|' (it separates the parts of a command).
+            if (!Input.IsValidUsername(typed) && !Input.IsValidEmail(typed))
+            {
+                ShowError("That isn't a valid username or email.");
+                return;
+            }
 
             SendCodeButton.IsEnabled = false;
             SendCodeButton.Text = "Sending…";
@@ -56,6 +62,16 @@ namespace Zypher
             }
         }
 
+        private static bool IsAllDigits(string text)
+        {
+            foreach (char c in text)
+            {
+                if (c < '0' || c > '9')
+                    return false;
+            }
+            return true;
+        }
+
         // Step 2: send the code and the new password.
         private async void OnResetClicked(object sender, EventArgs e)
         {
@@ -65,7 +81,7 @@ namespace Zypher
             string password = Input.RawTextOf(NewPasswordEntry);
             string confirm = Input.RawTextOf(ConfirmEntry);
 
-            if (code.Length != 6)
+            if (code.Length != 6 || !IsAllDigits(code))
             {
                 ShowError("Please enter the 6-digit code.");
                 return;

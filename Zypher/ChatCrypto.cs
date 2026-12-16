@@ -61,11 +61,12 @@ namespace Zypher
     // Encrypted text looks like  ENC2:base64( keyVersion(4 bytes) + nonce(12 bytes) + tag(16 bytes) + encrypted bytes ).
     // The chat number, the sender's name and the key version are sealed together with the message (AAD), so a
     // message can't be moved to another chat or shown as if somebody else sent it: it would fail to open.
-    // Old messages look like  ENC1:base64( nonce + tag + encrypted bytes )  (key version 1, no AAD). They can still be read.
+    // ONLY "ENC2:" is accepted. Anything else (plain text, the old "ENC1:" format without AAD, a photo that
+    // isn't encrypted) is NOT shown as a message: a hacked server could use it to put words in someone's mouth
+    // ("downgrade"). The chat shows it as an unverified message instead.
     public static class ChatCrypto
     {
         public const string Prefix = "ENC2:";
-        public const string OldPrefix = "ENC1:";
 
         private static ECDiffieHellman identity;     // my key pair
         private static string identityUser;          // whose key pair it is
@@ -80,6 +81,8 @@ namespace Zypher
         private static Dictionary<int, List<string>> changedKeys = new Dictionary<int, List<string>>();
         // name -> the hash of their NEW (not confirmed) key. Saved as trusted only when I confirm it.
         private static Dictionary<string, string> unconfirmedKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // Contacts whose (first) key I use but never confirmed by comparing the security code: chat number -> names.
+        private static Dictionary<int, List<string>> notVerified = new Dictionary<int, List<string>>();
 
         // Only one key operation at a time (lock can't be used around await, a SemaphoreSlim can).
         private static SemaphoreSlim keyLock = new SemaphoreSlim(1, 1);
@@ -104,6 +107,7 @@ namespace Zypher
                 {
                     changedKeys.Clear();
                     unconfirmedKeys.Clear();
+                    notVerified.Clear();
                 }
                 lastSync.Clear();
                 if (identity != null)
@@ -592,6 +596,18 @@ namespace Zypher
             return "zypher_seen_key_" + identityUser + "_" + user.ToLowerInvariant();
         }
 
+        // Where the key I CONFIRMED (compared the security code) is saved. Pinned but not confirmed = "not verified".
+        private static string VerifiedName(string user)
+        {
+            return "zypher_verified_key_" + identityUser + "_" + user.ToLowerInvariant();
+        }
+
+        private static bool IsVerified(string user)
+        {
+            string pinned = Preferences.Default.Get(PinName(user), "");
+            return pinned.Length > 0 && Preferences.Default.Get(VerifiedName(user), "") == pinned;
+        }
+
         private static string KeyHash(string publicKey)
         {
             return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(publicKey)));
@@ -608,7 +624,9 @@ namespace Zypher
         }
 
         // Called for every contact key that comes from the server.
-        // The first time: saved as trusted. Later, a different key is NOT saved over the trusted one:
+        // The first time: it is used (otherwise a new chat could never start), but it is marked "not verified"
+        // and the chat says so until I compare the security code and confirm it.
+        // Later, a different key is NOT saved over the trusted one:
         // it stays "not confirmed", the chat keeps showing a warning, and the chat key isn't given to it,
         // until I compare the security code and confirm (ConfirmKey).
         private static void CheckPinnedKey(int conv, string user, string publicKey)
@@ -623,10 +641,23 @@ namespace Zypher
             if (saved.Length == 0)
             {
                 Preferences.Default.Set(PinName(user), hash);   // the first time I see this contact
-                return;
+                saved = hash;
             }
             if (saved == hash)
-                return;   // the same key as always
+            {
+                // The same key as always. Not confirmed yet? Then the chat shows "not verified".
+                if (!IsVerified(user))
+                {
+                    lock (changedKeys)
+                    {
+                        if (!notVerified.ContainsKey(conv))
+                            notVerified[conv] = new List<string>();
+                        if (!notVerified[conv].Contains(user))
+                            notVerified[conv].Add(user);
+                    }
+                }
+                return;
+            }
 
             lock (changedKeys)
             {
@@ -657,16 +688,41 @@ namespace Zypher
             return names;
         }
 
-        // I compared the security code with this person and it matched: their new key becomes the trusted one.
+        // The members of this chat whose key I use but never confirmed (and that didn't change).
+        public static List<string> NotVerifiedIn(int conv)
+        {
+            List<string> names = new List<string>();
+            lock (changedKeys)
+            {
+                if (notVerified.ContainsKey(conv))
+                {
+                    foreach (string name in notVerified[conv])
+                    {
+                        if (!unconfirmedKeys.ContainsKey(name) && !IsVerified(name))
+                            names.Add(name);
+                    }
+                }
+            }
+            return names;
+        }
+
+        // I compared the security code with this person and it matched: their key (a new one too) becomes
+        // the trusted AND verified one.
         public static void ConfirmKey(string user)
         {
             lock (changedKeys)
             {
-                if (!unconfirmedKeys.ContainsKey(user))
-                    return;
-                Preferences.Default.Set(PinName(user), unconfirmedKeys[user]);
-                unconfirmedKeys.Remove(user);
-                foreach (List<string> names in changedKeys.Values)
+                if (unconfirmedKeys.ContainsKey(user))
+                {
+                    Preferences.Default.Set(PinName(user), unconfirmedKeys[user]);
+                    unconfirmedKeys.Remove(user);
+                    foreach (List<string> names in changedKeys.Values)
+                        names.Remove(user);
+                }
+                string pinned = Preferences.Default.Get(PinName(user), "");
+                if (pinned.Length > 0)
+                    Preferences.Default.Set(VerifiedName(user), pinned);
+                foreach (List<string> names in notVerified.Values)
                     names.Remove(user);
             }
             lastSync.Clear();   // so the chat key is given to them on the next GetChatKeyAsync
@@ -674,9 +730,10 @@ namespace Zypher
 
         // =================== ENCRYPTING AND DECRYPTING ===================
 
+        // Only the current format counts as encrypted (see the top of this file).
         public static bool IsEncrypted(string content)
         {
-            return content != null && (content.StartsWith(Prefix) || content.StartsWith(OldPrefix));
+            return content != null && content.StartsWith(Prefix);
         }
 
         // The AAD ("additional authenticated data"): text that is NOT secret and NOT inside the message,
@@ -717,13 +774,13 @@ namespace Zypher
             return EncryptAsync(conv, data);
         }
 
-        // "ENC2:..." (or an old "ENC1:...") -> text. Old messages that were never encrypted come back as they are.
-        // sender = who the server says sent it. Returns null when it can't be unlocked.
+        // "ENC2:..." -> text. sender = who the server says sent it. Returns null when it can't be unlocked
+        // OR isn't ENC2 at all (plain text is never shown as a message: see the top of this file).
         // Uses the keys on this device (load them first with GetChatKeyAsync).
         public static string DecryptText(int conv, string sender, string content)
         {
             if (!IsEncrypted(content))
-                return content;
+                return null;
             byte[] plain = DecryptBytes(conv, sender, content);
             if (plain == null)
                 return null;
@@ -747,8 +804,6 @@ namespace Zypher
                     return null;
                 }
 
-                if (content.StartsWith(OldPrefix))
-                    return Open(key, data, null);   // an old message: no AAD
                 return Open(key, data, MessageInfo(conv, sender, version));
             }
             catch (Exception ex)
@@ -758,15 +813,9 @@ namespace Zypher
             }
         }
 
-        // Takes the "ENC2:" or "ENC1:" text apart: returns nonce + tag + encrypted bytes, and which key version it needs.
+        // Takes the "ENC2:" text apart: returns nonce + tag + encrypted bytes, and which key version it needs.
         private static byte[] Unpack(string content, out int version)
         {
-            if (content.StartsWith(OldPrefix))
-            {
-                version = 1;   // before versions existed, every chat had one key = version 1
-                return Convert.FromBase64String(content.Substring(OldPrefix.Length));
-            }
-
             byte[] all = Convert.FromBase64String(content.Substring(Prefix.Length));
             if (all.Length < 4 + 28)
             {
