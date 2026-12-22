@@ -49,7 +49,7 @@ namespace Zypher
                 string reply = await UserSession.Connection.RequestAsync("REGISTER|" + username + "|" + email + "|" + passwordHash);
 
                 if (reply == "CODE_SENT")
-                    await Navigation.PushAsync(new VerifyCodePage(username, email, passwordHash));
+                    await Navigation.PushAsync(new VerifyCodePage(username, email));
                 else
                     ShowError(ChatClient.ErrorText(reply));
             }

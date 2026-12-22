@@ -92,6 +92,7 @@ namespace Zypher
         // Called right after a successful login. Makes the key pair on the first login on this device.
         public static async Task<bool> EnsureIdentityAsync()
         {
+            await SecureSettings.LoadAsync();   // the trusted keys of my contacts live there
             try
             {
                 if (string.IsNullOrEmpty(UserSession.Username))
@@ -589,8 +590,8 @@ namespace Zypher
             return lines;
         }
 
-        // Where the trusted key of a contact is saved (only its SHA-256, in the app preferences:
-        // a public key is not secret).
+        // Where the trusted key of a contact is saved (only its SHA-256), in SecureSettings: a public key
+        // isn't secret, but WHICH key I trust must not be changeable by other programs on this device.
         private static string PinName(string user)
         {
             return "zypher_seen_key_" + identityUser + "_" + user.ToLowerInvariant();
@@ -604,8 +605,8 @@ namespace Zypher
 
         private static bool IsVerified(string user)
         {
-            string pinned = Preferences.Default.Get(PinName(user), "");
-            return pinned.Length > 0 && Preferences.Default.Get(VerifiedName(user), "") == pinned;
+            string pinned = SecureSettings.Get(PinName(user));
+            return pinned.Length > 0 && SecureSettings.Get(VerifiedName(user)) == pinned;
         }
 
         private static string KeyHash(string publicKey)
@@ -619,7 +620,7 @@ namespace Zypher
         {
             if (!Ready() || string.Equals(user, UserSession.Username, StringComparison.OrdinalIgnoreCase))
                 return true;
-            string saved = Preferences.Default.Get(PinName(user), "");
+            string saved = SecureSettings.Get(PinName(user));
             return saved.Length == 0 || saved == KeyHash(publicKey);
         }
 
@@ -637,10 +638,10 @@ namespace Zypher
                 return;   // my own key
 
             string hash = KeyHash(publicKey);
-            string saved = Preferences.Default.Get(PinName(user), "");
+            string saved = SecureSettings.Get(PinName(user));
             if (saved.Length == 0)
             {
-                Preferences.Default.Set(PinName(user), hash);   // the first time I see this contact
+                SecureSettings.Set(PinName(user), hash);   // the first time I see this contact
                 saved = hash;
             }
             if (saved == hash)
@@ -714,18 +715,103 @@ namespace Zypher
             {
                 if (unconfirmedKeys.ContainsKey(user))
                 {
-                    Preferences.Default.Set(PinName(user), unconfirmedKeys[user]);
+                    SecureSettings.Set(PinName(user), unconfirmedKeys[user]);
                     unconfirmedKeys.Remove(user);
                     foreach (List<string> names in changedKeys.Values)
                         names.Remove(user);
                 }
-                string pinned = Preferences.Default.Get(PinName(user), "");
+                string pinned = SecureSettings.Get(PinName(user));
                 if (pinned.Length > 0)
-                    Preferences.Default.Set(VerifiedName(user), pinned);
+                    SecureSettings.Set(VerifiedName(user), pinned);
                 foreach (List<string> names in notVerified.Values)
                     names.Remove(user);
             }
             lastSync.Clear();   // so the chat key is given to them on the next GetChatKeyAsync
+        }
+
+        // =================== REPLAY (an old message sent again) ===================
+        // A hacked server can't read or change a message, but it could send an old encrypted message again
+        // as if it were new ("replay"). Every ENC2 message carries a random 12-byte nonce, chosen by the
+        // sender and protected by AES-GCM (a changed nonce = the message doesn't open). So two different
+        // messages never have the same nonce: the same nonce under a different message number = a copy.
+        // The app remembers chat + nonce -> message number, also on disk, so it works after a restart too.
+
+        private static Dictionary<string, long> seenNonces = new Dictionary<string, long>();
+        private static string seenFile;   // the file of the user who is logged in
+
+        // True if this message is a copy of an older one. id = the server's number (0 = arrived over the LAN).
+        public static bool IsReplay(int conv, long id, string content)
+        {
+            string nonce = NonceOf(content);
+            if (nonce == null || id <= 0)
+                return false;   // not ENC2, or a LAN message that has no server number yet
+            LoadSeen();
+
+            string key = conv + ":" + nonce;
+            lock (seenNonces)
+            {
+                if (seenNonces.ContainsKey(key))
+                    return seenNonces[key] != id;   // the same message again (a reload) is fine
+                seenNonces[key] = id;
+            }
+            try
+            {
+                if (seenFile != null)
+                    System.IO.File.AppendAllText(seenFile, key + "\t" + id + "\n");
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+            return false;
+        }
+
+        // The nonce of an ENC2 message as hex: bytes 4-15 (after the 4 bytes of the key version).
+        private static string NonceOf(string content)
+        {
+            if (!IsEncrypted(content))
+                return null;
+            try
+            {
+                byte[] all = Convert.FromBase64String(content.Substring(Prefix.Length));
+                if (all.Length < 4 + 28)
+                    return null;
+                return Convert.ToHexString(all, 4, 12);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        // Reads the saved list once for the logged-in user (one line per message: chat:nonce<TAB>number).
+        private static void LoadSeen()
+        {
+            string file = System.IO.Path.Combine(FileSystem.AppDataDirectory, "seen_" + identityUser + ".txt");
+            lock (seenNonces)
+            {
+                if (file == seenFile)
+                    return;
+                seenNonces.Clear();
+                seenFile = file;
+                try
+                {
+                    if (System.IO.File.Exists(file))
+                    {
+                        foreach (string line in System.IO.File.ReadAllLines(file))
+                        {
+                            string[] f = line.Split('\t');
+                            long id;
+                            if (f.Length == 2 && long.TryParse(f[1], out id))
+                                seenNonces[f[0]] = id;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine(ex);
+                }
+            }
         }
 
         // =================== ENCRYPTING AND DECRYPTING ===================

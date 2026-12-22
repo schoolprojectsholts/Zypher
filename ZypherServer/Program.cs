@@ -289,7 +289,8 @@ namespace ZypherServer
         // (Passwords and the codes themselves are in AccountService.cs.)
 
         // Sends the code by email (any CodeEmail: a SignUpEmail or a PasswordResetEmail, see Mailer.cs).
-        // If email isn't set up, the code is printed in the console instead.
+        // Returns false if it couldn't be sent - also when email isn't set up in secrets.txt.
+        // The code itself is never printed anywhere.
         internal static async Task<bool> SendCodeAsync(CodeEmail mail)
         {
             if (SmtpUser == "")
@@ -345,6 +346,8 @@ namespace ZypherServer
                         return await AccountService.LoginAsync(Arg(p, 1), Arg(p, 2));
                     case "FORGOT":
                         return new AuthResult(await AccountService.ForgotAsync(Arg(p, 1)), null);
+                    case "RESEND":
+                        return new AuthResult(await AccountService.ResendAsync(Arg(p, 1)), null);
                     case "RESET":
                         return new AuthResult(await AccountService.ResetAsync(Arg(p, 1), Arg(p, 2), Arg(p, 3)), null);
                     case "GOOGLEID":

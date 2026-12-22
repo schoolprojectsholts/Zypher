@@ -525,6 +525,7 @@ namespace Zypher
         // Text for messages that can't be unlocked.
         private const string LockedText = "🔒 This message can't be unlocked on this device.";
         private const string TamperedText = "⚠ This message was changed and can't be trusted.";
+        private const string ReplayText = "⚠ A copy of an older message was sent again, so it is not shown.";
         private const string UnverifiedText = "⚠ Unverified message: it isn't encrypted with this chat's key, so it is not shown.";
 
         // The list on screen shows whatever is in 'items'.
@@ -1113,6 +1114,11 @@ namespace Zypher
             if (!IsThisChat(parts, 5) || !long.TryParse(parts[2], out id) || polls.ContainsKey(id))
                 return;
 
+            if (ChatCrypto.IsReplay(conversationId, id, parts[4]))
+            {
+                AddItem(new TextMessage(parts[3], id, ReplayText));
+                return;
+            }
             string plain = ChatCrypto.DecryptText(conversationId, parts[3], parts[4]);
             if (plain == null)
             {
@@ -1167,6 +1173,8 @@ namespace Zypher
             string plain = ChatCrypto.DecryptText(conversationId, sender, content);
             if (plain == null)
                 plain = CantUnlockText(sender, content);
+            else if (ChatCrypto.IsReplay(conversationId, id, content))
+                plain = ReplayText;   // opens fine, but it is a copy of an older message
 
             TextMessage item = new TextMessage(sender, id, plain);
             byCipher[content] = item;
@@ -1207,6 +1215,8 @@ namespace Zypher
 
                     if (bytes == null)
                         item = new TextMessage(sender, id, CantUnlockText(sender, content));
+                    else if (ChatCrypto.IsReplay(conversationId, id, content))
+                        item = new TextMessage(sender, id, ReplayText);
                     else
                         item = new PhotoMessage(sender, id, ChatItem.PictureFromBytes(bytes));
                 }
@@ -1243,6 +1253,8 @@ namespace Zypher
             ChatItem item;
             if (bytes == null)
                 item = new TextMessage(sender, id, CantUnlockText(sender, content));
+            else if (ChatCrypto.IsReplay(conversationId, id, content))
+                item = new TextMessage(sender, id, ReplayText);
             else
                 item = new PhotoMessage(sender, id, ChatItem.PictureFromBytes(bytes));
 
@@ -1265,6 +1277,10 @@ namespace Zypher
             if (url == null)
             {
                 item = new TextMessage(sender, id, CantUnlockText(sender, content));
+            }
+            else if (ChatCrypto.IsReplay(conversationId, id, content))
+            {
+                item = new TextMessage(sender, id, ReplayText);
             }
             else
             {

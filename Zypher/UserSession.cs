@@ -4,11 +4,11 @@ using System.Threading.Tasks;
 namespace Zypher
 {
     // Information about the logged-in user, for as long as the app is open.
-    // Every page can read it after the login. We never keep the password itself - only its hash.
+    // Every page can read it after the login. Neither the password nor its hash is kept after the login:
+    // the SHA-256 the app sends works like the password itself, so it isn't left lying in memory.
     public static class UserSession
     {
         public static string Username { get; set; }
-        public static string PasswordHash { get; set; }
 
         // Lets the app log in again by itself after the server restarts (see Sessions.cs on the server).
         // Kept only in memory: closing the app or logging out forgets it.
@@ -62,7 +62,6 @@ namespace Zypher
         {
             LocalNet.Stop();
             Username = null;
-            PasswordHash = null;
             SessionToken = null;
             Connection.Disconnect();
         }

@@ -46,6 +46,16 @@ namespace ZypherServer
             }
         }
 
+        // When a chat is deleted its lock isn't needed any more. Without this, the dictionary would keep
+        // one SemaphoreSlim for every chat ever created (a slow memory leak on a server that runs for months).
+        internal static void RemoveKeyLock(int convId)
+        {
+            lock (KeyLocks)
+            {
+                KeyLocks.Remove(convId);
+            }
+        }
+
         private static async Task InitKeysAsync(MySqlConnection conn)
         {
             try

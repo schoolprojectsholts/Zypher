@@ -8,15 +8,14 @@ namespace Zypher
     {
         private string username;
         private string email;
-        private string passwordHash;
         private bool resendCooldown;   // true for 30 seconds after "send again"
 
-        public VerifyCodePage(string username, string email, string passwordHash)
+        // Only the name and the email: the password hash isn't kept on this page (RESEND doesn't need it).
+        public VerifyCodePage(string username, string email)
         {
             InitializeComponent();
             this.username = username;
             this.email = email;
-            this.passwordHash = passwordHash;
             InfoLabel.Text = "We sent a 6-digit code to\n" + email + "\nIt expires in 10 minutes.";
         }
 
@@ -67,7 +66,7 @@ namespace Zypher
 
             try
             {
-                string reply = await UserSession.Connection.RequestAsync("REGISTER|" + username + "|" + email + "|" + passwordHash);
+                string reply = await UserSession.Connection.RequestAsync("RESEND|" + username);
 
                 if (reply == "CODE_SENT")
                 {

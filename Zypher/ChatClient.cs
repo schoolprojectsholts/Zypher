@@ -4,6 +4,7 @@ using System.IO;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
@@ -209,6 +210,7 @@ namespace Zypher
                 return;
 
             Disconnect();
+            await SecureSettings.LoadAsync();   // the trusted fingerprint lives there (SecureSettings.cs)
 
             Socket newSocket = null;
             SslStream newTls = null;
@@ -225,6 +227,9 @@ namespace Zypher
                 SslClientAuthenticationOptions options = new SslClientAuthenticationOptions();
                 options.TargetHost = "ZypherServer";
                 options.RemoteCertificateValidationCallback = CheckServerCertificate;
+                // Only the modern TLS versions. Older ones (SSL 3, TLS 1.0, 1.1) have known weaknesses,
+                // so an attacker in the middle can't push the connection down to them.
+                options.EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13;
                 seenFingerprint = null;
                 certificateRejected = false;
                 certificateChanged = false;
@@ -255,7 +260,7 @@ namespace Zypher
                             throw new IOException("The server's certificate changed. Somebody may be in the middle.");
                         throw new IOException("The server's certificate was not approved.");
                     }
-                    Preferences.Default.Set(CertificateKey(), seenFingerprint);
+                    SecureSettings.Set(CertificateKey(), seenFingerprint);
                     // and around the loop again: this time the certificate is trusted
                 }
             }
@@ -277,7 +282,7 @@ namespace Zypher
                 return false;
 
             string fingerprint = certificate.GetCertHashString(HashAlgorithmName.SHA256);
-            string saved = Preferences.Default.Get(CertificateKey(), "");
+            string saved = SecureSettings.Get(CertificateKey());   // protected storage, not Preferences
             seenFingerprint = fingerprint;
 
             if (saved == fingerprint)

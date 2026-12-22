@@ -21,7 +21,7 @@ namespace ZypherServer
     //   VERIFY / RESET    every code allows only 5 wrong guesses (CheckCodeAsync),
     //                     and 20 wrong codes from one IP address in 10 minutes -> that IP is locked
     //   REGISTER / FORGOT 1 email per minute and 5 per hour to the same address/user,
-    //                     10 emails per hour from one IP address
+    //   / RESEND          10 emails per hour from one IP address
     //   REGISTER          20 failed sign-ups from one IP address in 10 minutes -> that IP is locked
     //                     (the answer is the same for every reason, but a refused sign-up still hints
     //                     that a name or email is in use, so without this limit someone could test thousands)
@@ -368,7 +368,8 @@ namespace ZypherServer
             string mailIpKey = "mail-ip:" + ip;
             string registerIpKey = "register-ip:" + ip;
 
-            // REGISTER|username|email|hash -> the email is the address; FORGOT|usernameOrEmail -> what was typed.
+            // REGISTER|username|email|hash -> the email is the address; FORGOT|usernameOrEmail and
+            // RESEND|username -> what was typed.
             string mailKey = "mail-to:" + Arg(p, 1).ToLowerInvariant();
             if (cmd == "REGISTER")
                 mailKey = "mail-to:" + Arg(p, 2).ToLowerInvariant();
@@ -403,7 +404,7 @@ namespace ZypherServer
                     return new AuthResult("ERR|Too many wrong codes. Wait " + TryMinutes + " minutes and try again", null);
                 }
             }
-            else if (cmd == "REGISTER" || cmd == "FORGOT")
+            else if (cmd == "REGISTER" || cmd == "FORGOT" || cmd == "RESEND")
             {
                 if (cmd == "REGISTER" && CountRecent(registerIpKey, TryMinutes) >= RegisterTriesPerIp)
                 {
@@ -442,7 +443,7 @@ namespace ZypherServer
                 if (failed)
                     await AddSavedAttemptAsync(codeIpKey);
             }
-            else if (cmd == "REGISTER" || cmd == "FORGOT")
+            else if (cmd == "REGISTER" || cmd == "FORGOT" || cmd == "RESEND")
             {
                 if (result.Reply == "CODE_SENT")
                 {

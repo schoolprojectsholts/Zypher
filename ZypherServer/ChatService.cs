@@ -676,6 +676,7 @@ namespace ZypherServer
                         await RunChatSqlAsync(conn, sql, convId, username);
                     await tx.CommitAsync();
                 }
+                Program.RemoveKeyLock(convId);   // the chat is gone, so is its key lock (Keys.cs)
 
                 // Only now the files: if the database part had failed, the chat would still be there
                 // and must still have its photos.

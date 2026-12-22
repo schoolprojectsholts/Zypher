@@ -242,6 +242,40 @@ namespace ZypherServer
             }
         }
 
+        // RESEND|username  ->  CODE_SENT
+        // A new sign-up code for an account that isn't verified yet. Only the username is needed: the app
+        // doesn't have to keep the password hash and send it again (it is like the password itself).
+        // The answer is CODE_SENT also when there is no such waiting sign-up, so it tells nothing.
+        public static async Task<string> ResendAsync(string username)
+        {
+            if (!Program.UsernameRegex.IsMatch(username))
+                return "CODE_SENT";
+
+            using (MySqlConnection conn = await Database.OpenAsync())
+            {
+                int id;
+                string email;
+                using (MySqlCommand sel = new MySqlCommand(
+                    "SELECT id, email FROM accounts WHERE verified=0 AND username=@u;", conn))
+                {
+                    sel.Parameters.AddWithValue("@u", username);
+                    using (MySqlDataReader r = await sel.ExecuteReaderAsync())
+                    {
+                        if (!await r.ReadAsync())
+                            return "CODE_SENT";
+                        id = r.GetInt32(0);
+                        email = r.GetString(1);
+                    }
+                }
+
+                string code = await CreateCodeAsync(conn, id, "register");   // the old code stops working
+                bool sent = await Program.SendCodeAsync(new SignUpEmail(email, code, CodeMinutes));
+                if (!sent)
+                    return "ERR|Could not send the email. Try again later";
+                return "CODE_SENT";
+            }
+        }
+
         // VERIFY|username|code  ->  OK
         public static async Task<string> VerifyAsync(string username, string code)
         {

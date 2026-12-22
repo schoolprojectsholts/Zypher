@@ -90,8 +90,7 @@ namespace Zypher
                 string reply = await UserSession.Connection.RequestAsync("LOGIN|" + username + "|" + passwordHash);
                 if (reply == "OK")
                 {
-                    UserSession.Username = username;
-                    UserSession.PasswordHash = passwordHash;
+                    UserSession.Username = username;   // the password hash is NOT kept (see UserSession.cs)
                     await OpenHomeAsync();
                 }
                 else
@@ -120,7 +119,6 @@ namespace Zypher
                 if (reply.StartsWith("OK|"))
                 {
                     UserSession.Username = reply.Substring(3);   // the server tells us our username
-                    UserSession.PasswordHash = null;             // no password was typed
                     await OpenHomeAsync();
                 }
                 else
