@@ -559,6 +559,15 @@ namespace Zypher
                 ShowPanelError("Add at least one member (usernames separated by commas).");
                 return;
             }
+            // Every name must be a real username format. A '|' would break the GROUP|name|members command.
+            foreach (string member in members.Split(new char[] { ',', ' ', ';' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (!Input.IsValidUsername(member))
+                {
+                    ShowPanelError("\"" + member + "\" is not a valid username (3-20 letters, digits or _).");
+                    return;
+                }
+            }
 
             CreateGroupButton.IsEnabled = false;
             try

@@ -738,6 +738,7 @@ namespace Zypher
 
         private static Dictionary<string, long> seenNonces = new Dictionary<string, long>();
         private static string seenFile;   // the file of the user who is logged in
+        private const int MaxSeen = 50000;   // about 2 MB; older messages are very unlikely to be replayed
 
         // True if this message is a copy of an older one. id = the server's number (0 = arrived over the LAN).
         public static bool IsReplay(int conv, long id, string content)
@@ -798,7 +799,14 @@ namespace Zypher
                 {
                     if (System.IO.File.Exists(file))
                     {
-                        foreach (string line in System.IO.File.ReadAllLines(file))
+                        string[] lines = System.IO.File.ReadAllLines(file);
+                        // Keep the file from growing forever: only the newest MaxSeen messages are remembered.
+                        if (lines.Length > MaxSeen)
+                        {
+                            lines = lines[(lines.Length - MaxSeen)..];
+                            System.IO.File.WriteAllLines(file, lines);
+                        }
+                        foreach (string line in lines)
                         {
                             string[] f = line.Split('\t');
                             long id;

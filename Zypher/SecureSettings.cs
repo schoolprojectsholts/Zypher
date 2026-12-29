@@ -22,6 +22,10 @@ namespace Zypher
 
         private static Dictionary<string, string> values = new Dictionary<string, string>();
         private static bool loaded;
+
+        // False if SecureStorage didn't work on this device: then the trusted values live only until the app
+        // closes, and the user is warned (ChatPage) that they will be asked to trust again next time.
+        public static bool Available { get; private set; } = true;
         private static SemaphoreSlim saveLock = new SemaphoreSlim(1, 1);   // one save at a time, in order
 
         // Reads the saved values (only the first time). Each line is  key<TAB>value.
@@ -50,6 +54,7 @@ namespace Zypher
                 // No working SecureStorage on this device: the values live only until the app closes
                 // (safer than writing them to a plain file).
                 System.Diagnostics.Debug.WriteLine(ex);
+                Available = false;
             }
             loaded = true;
         }

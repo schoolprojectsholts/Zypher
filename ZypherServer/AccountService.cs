@@ -126,6 +126,21 @@ namespace ZypherServer
                 return false;
             }
 
+            // Count this try BEFORE comparing, in one atomic UPDATE: the database checks attempts < max and adds 1
+            // in the same step. If many guesses arrive at the same moment, only MaxCodeTries of them get a row
+            // changed; the rest get 0 rows and are refused (before, they all read "attempts=0" and all got to guess).
+            using (MySqlCommand upd = new MySqlCommand(
+                "UPDATE verification_codes SET attempts = attempts + 1 WHERE id=@i AND attempts < @max;", conn))
+            {
+                upd.Parameters.AddWithValue("@i", codeId);
+                upd.Parameters.AddWithValue("@max", MaxCodeTries);
+                if (await upd.ExecuteNonQueryAsync() == 0)
+                {
+                    await DeleteCodeAsync(conn, codeId);
+                    return false;   // no tries left
+                }
+            }
+
             // FixedTimeEquals takes the same time whether the first or the last letter is wrong.
             bool same = CryptographicOperations.FixedTimeEquals(
                 Encoding.ASCII.GetBytes(codeHash), Encoding.ASCII.GetBytes(CodeHash(accountId, purpose, code)));
@@ -134,14 +149,7 @@ namespace ZypherServer
                 await DeleteCodeAsync(conn, codeId);
                 return true;
             }
-
-            // Wrong code: count the try.
-            using (MySqlCommand upd = new MySqlCommand("UPDATE verification_codes SET attempts = attempts + 1 WHERE id=@i;", conn))
-            {
-                upd.Parameters.AddWithValue("@i", codeId);
-                await upd.ExecuteNonQueryAsync();
-            }
-            return false;
+            return false;   // wrong code (the try was already counted above)
         }
 
         private static async Task DeleteCodeAsync(MySqlConnection conn, int codeId)

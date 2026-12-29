@@ -1234,6 +1234,8 @@ namespace ZypherServer
             string[] parts = memberList.Split(new char[] { ',', ' ', ';' }, StringSplitOptions.RemoveEmptyEntries);
             foreach (string part in parts)
             {
+                if (!Program.UsernameRegex.IsMatch(part))
+                    return "ERR|" + NoSuchUser;   // never trust the client: no '|' or other strange characters
                 if (!Program.SameName(part, me) && !IsMember(wanted, part))
                     wanted.Add(part);
             }

@@ -1843,6 +1843,31 @@ namespace Zypher
                 AddItem(new SystemMessage("🔓 " + name + "'s security code is not verified yet. Messages are encrypted, but to be sure " +
                     "nobody (not even the server) is in the middle, compare the code once: ⋮ → Security code."));
             }
+
+            if (!SecureSettings.Available && warned.Add("storage"))
+                AddItem(new SystemMessage("⚠ This device's secure storage isn't working, so trusted keys and the server's " +
+                    "certificate are only remembered until the app closes."));
+
+            // A new, unverified contact: besides the line in the chat, ask once (ever) with a pop-up.
+            if (notVerified.Count > 0)
+            {
+                string key = "zypher_asked_verify_" + UserSession.Username + "_" + notVerified[0];
+                if (SecureSettings.Get(key) == "")
+                {
+                    SecureSettings.Set(key, "1");
+                    Task asking = AskToVerifyAsync(notVerified[0]);
+                }
+            }
+        }
+
+        private async Task AskToVerifyAsync(string name)
+        {
+            bool now = await DisplayAlert("New contact: " + name,
+                "This is the first time you chat with " + name + ". Their key is not verified yet. Compare the security " +
+                "code with them (in person or on a call) to be sure nobody, not even the server, is in the middle.",
+                "Compare now", "Later");
+            if (now)
+                await ShowSecurityCodeAsync();
         }
 
         // Shows the security code(s) of this chat, to compare with the other person in person or on a call.
