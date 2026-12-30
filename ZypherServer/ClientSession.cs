@@ -3,6 +3,7 @@ using System.IO;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
@@ -102,6 +103,8 @@ namespace ZypherServer
             options.ServerCertificate = certificate;
             options.ClientCertificateRequired = false;
             options.CertificateRevocationCheckMode = X509RevocationMode.NoCheck;
+            // Only the modern TLS versions, like the app: older ones (SSL 3, TLS 1.0, 1.1) have known weaknesses.
+            options.EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13;
 
             try
             {

@@ -212,20 +212,23 @@ namespace ZypherServer
         // CONTACTKEYS -> the public keys of everyone who is in at least one chat with me.
         private static async Task<string> GetContactKeysAsync(string username)
         {
+            // One row per contact: name<TAB>publicKey<TAB>the chats we share (for example "4,12").
+            // The chat list lets LAN mode check that a nearby app only sends into chats it is really in.
             List<string> rows = new List<string>();
             using (MySqlConnection conn = await Database.OpenAsync())
             using (MySqlCommand cmd = new MySqlCommand(
-                "SELECT DISTINCT a.username, a.public_key " +
+                "SELECT a.username, a.public_key, GROUP_CONCAT(DISTINCT me.conversation_id) " +
                 "FROM conversation_members me " +
                 "JOIN conversation_members other ON other.conversation_id = me.conversation_id " +
                 "JOIN accounts a ON a.username = other.username " +
-                "WHERE me.username = @u AND other.username <> @u AND a.public_key IS NOT NULL;", conn))
+                "WHERE me.username = @u AND other.username <> @u AND a.public_key IS NOT NULL " +
+                "GROUP BY a.username, a.public_key;", conn))
             {
                 cmd.Parameters.AddWithValue("@u", username);
                 using (MySqlDataReader r = await cmd.ExecuteReaderAsync())
                 {
                     while (await r.ReadAsync())
-                        rows.Add(r.GetString(0) + "\t" + r.GetString(1));
+                        rows.Add(r.GetString(0) + "\t" + r.GetString(1) + "\t" + Convert.ToString(r.GetValue(2)));
                 }
             }
             return "PUBKEYS|" + string.Join("\n", rows);

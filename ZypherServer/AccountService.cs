@@ -289,9 +289,11 @@ namespace ZypherServer
         {
             using (MySqlConnection conn = await Database.OpenAsync())
             {
+                // The same answer for "no such user" and "wrong code", so VERIFY can't be used
+                // to find out which usernames exist.
                 int id = await FindAccountIdAsync(conn, username);
                 if (id == -1)
-                    return "ERR|Wrong code";
+                    return "ERR|Wrong or expired code";
 
                 if (!await CheckCodeAsync(conn, id, "register", code))
                     return "ERR|Wrong or expired code";

@@ -94,6 +94,8 @@ namespace Zypher
         private static Dictionary<string, Peer> peers = new Dictionary<string, Peer>(StringComparer.OrdinalIgnoreCase);
         private static List<OutboxMessage> outbox = new List<OutboxMessage>();
         private static List<IPEndPoint> manual = new List<IPEndPoint>();   // addresses typed in by the user (Connect by IP)
+        private static Dictionary<string, HashSet<int>> contactChats =      // user (small letters) -> the chats we share
+            new Dictionary<string, HashSet<int>>();
         private static Dictionary<string, string> contactKeys =             // user -> public key (from CONTACTKEYS)
             new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -214,6 +216,7 @@ namespace Zypher
                 outbox.Clear();
                 manual.Clear();
                 contactKeys.Clear();
+                contactChats.Clear();
             }
             Offline = false;
         }
@@ -378,14 +381,33 @@ namespace Zypher
                     foreach (string row in rows)
                     {
                         string[] f = row.Split('\t');
-                        if (f.Length == 2 && f[0].Length > 0 && f[1].Length > 0)
-                            contactKeys[f[0]] = f[1];
+                        if (f.Length != 3 || f[0].Length == 0 || f[1].Length == 0)
+                            continue;
+                        contactKeys[f[0]] = f[1];
+                        HashSet<int> chats = new HashSet<int>();
+                        foreach (string id in f[2].Split(','))
+                        {
+                            int conv;
+                            if (int.TryParse(id, out conv))
+                                chats.Add(conv);
+                        }
+                        contactChats[f[0].ToLowerInvariant()] = chats;
                     }
                 }
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine(ex);   // no keys = nearby apps can't prove who they are
+            }
+        }
+
+        // Is 'conv' a chat that I share with this user? (From CONTACTKEYS, while the server was up.)
+        private static bool SharesChat(string user, int conv)
+        {
+            lock (gate)
+            {
+                HashSet<int> chats;
+                return contactChats.TryGetValue(user.ToLowerInvariant(), out chats) && chats.Contains(conv);
             }
         }
 
@@ -879,6 +901,11 @@ namespace Zypher
 
                     // Only while the server is down: otherwise messages come from the server.
                     if (!Offline)
+                        continue;
+
+                    // The other app may only send into a chat that we BOTH are in (as the server said
+                    // the last time it was up). Anything else is thrown away.
+                    if (!SharesChat(peer.User, conv))
                         continue;
 
                     UserSession.Connection.InjectLine("MSG|" + conv + "|0|" + peer.User + "|" + f[3]);
